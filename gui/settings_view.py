@@ -1,16 +1,9 @@
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox,
-    QSlider, QComboBox, QFrame, QPushButton, QScrollArea
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSlider, QFrame
 )
 from core.autostart_manager import AutoStartManager
-
-COLOR_OPTIONS = [
-    ("OLED Pitch Black", "#000000"),
-    ("Warm Amber (Eye Care)", "#1C1000"),
-    ("Soft Night Red", "#1C0505"),
-    ("Deep Blue Tint", "#000B1C")
-]
+from gui.animated_toggle import AnimatedToggleSwitch
 
 class SettingsView(QWidget):
     settings_changed = pyqtSignal()
@@ -28,7 +21,7 @@ class SettingsView(QWidget):
 
         # Header Title
         header = QLabel("Application Settings")
-        header.setStyleSheet("font-size: 20px; font-weight: bold; color: #FFFFFF;")
+        header.setStyleSheet("font-size: 20px; font-weight: bold; color: #FFFFFF; background: transparent;")
         main_layout.addWidget(header)
 
         # Settings Container Card
@@ -38,76 +31,65 @@ class SettingsView(QWidget):
         card_layout.setSpacing(18)
 
         # 1. Auto Boot with Windows
-        self.chk_autostart = QCheckBox("Run RYZ Dimmer automatically when Windows starts")
-        self.chk_autostart.setChecked(AutoStartManager.is_autostart_enabled())
-        self.chk_autostart.toggled.connect(self._on_autostart_toggled)
-        card_layout.addWidget(self.chk_autostart)
+        row1 = QHBoxLayout()
+        lbl1 = QLabel("Run RYZ Dimmer automatically when Windows starts")
+        lbl1.setStyleSheet("color: #FFFFFF; font-weight: 600; font-size: 13px; background: transparent;")
+        row1.addWidget(lbl1)
+        row1.addStretch()
+
+        self.toggle_autostart = AnimatedToggleSwitch(checked=AutoStartManager.is_autostart_enabled())
+        self.toggle_autostart.toggled.connect(self._on_autostart_toggled)
+        row1.addWidget(self.toggle_autostart)
+        card_layout.addLayout(row1)
 
         # 2. Minimize to Tray on Close
-        self.chk_tray_close = QCheckBox("Minimize to system tray when closing window")
-        self.chk_tray_close.setChecked(self.config_manager.get("minimize_to_tray", True))
-        self.chk_tray_close.toggled.connect(lambda v: self.config_manager.set("minimize_to_tray", v))
-        card_layout.addWidget(self.chk_tray_close)
+        row2 = QHBoxLayout()
+        lbl2 = QLabel("Minimize to system tray when closing window")
+        lbl2.setStyleSheet("color: #FFFFFF; font-weight: 600; font-size: 13px; background: transparent;")
+        row2.addWidget(lbl2)
+        row2.addStretch()
 
-        # 3. Start Minimized
-        self.chk_start_minimized = QCheckBox("Start application minimized to tray")
-        self.chk_start_minimized.setChecked(self.config_manager.get("start_minimized", False))
-        self.chk_start_minimized.toggled.connect(lambda v: self.config_manager.set("start_minimized", v))
-        card_layout.addWidget(self.chk_start_minimized)
+        self.toggle_tray_close = AnimatedToggleSwitch(checked=self.config_manager.get("minimize_to_tray", True))
+        self.toggle_tray_close.toggled.connect(lambda v: self.config_manager.set("minimize_to_tray", v))
+        row2.addWidget(self.toggle_tray_close)
+        card_layout.addLayout(row2)
+
+        # 3. Minimize to Tray on Startup
+        row3 = QHBoxLayout()
+        lbl3 = QLabel("Minimize to tray on startup")
+        lbl3.setStyleSheet("color: #FFFFFF; font-weight: 600; font-size: 13px; background: transparent;")
+        row3.addWidget(lbl3)
+        row3.addStretch()
+
+        self.toggle_start_minimized = AnimatedToggleSwitch(checked=self.config_manager.get("start_minimized", False))
+        self.toggle_start_minimized.toggled.connect(lambda v: self.config_manager.set("start_minimized", v))
+        row3.addWidget(self.toggle_start_minimized)
+        card_layout.addLayout(row3)
 
         # Divider
         divider1 = QFrame()
         divider1.setStyleSheet("background-color: #1E222A; max-height: 1px;")
         card_layout.addWidget(divider1)
 
-        # 4. Click-Through Overlays
-        self.chk_click_through = QCheckBox("Enable Click-Through Overlay (mouse clicks pass through overlay)")
-        self.chk_click_through.setChecked(self.config_manager.get("click_through", True))
-        self.chk_click_through.toggled.connect(self._on_click_through_toggled)
-        card_layout.addWidget(self.chk_click_through)
-
-        # Divider
-        divider2 = QFrame()
-        divider2.setStyleSheet("background-color: #1E222A; max-height: 1px;")
-        card_layout.addWidget(divider2)
-
-        # 5. Overlay Color Selector
-        color_layout = QHBoxLayout()
-        color_label = QLabel("Overlay Tint Color:")
-        color_label.setStyleSheet("color: #FFFFFF; font-weight: 500;")
-        color_layout.addWidget(color_label)
-
-        self.color_combo = QComboBox()
-        current_color = self.config_manager.get("overlay_color", "#000000")
-        selected_idx = 0
-        for idx, (name, hex_code) in enumerate(COLOR_OPTIONS):
-            self.color_combo.addItem(name, hex_code)
-            if hex_code.lower() == current_color.lower():
-                selected_idx = idx
-
-        self.color_combo.setCurrentIndex(selected_idx)
-        self.color_combo.currentIndexChanged.connect(self._on_color_changed)
-        color_layout.addWidget(self.color_combo)
-        color_layout.addStretch()
-        card_layout.addLayout(color_layout)
-
-        # 6. Max Dimming Safety Cap
+        # 4. Max Dimming Safety Cap
         cap_layout = QVBoxLayout()
         cap_header_layout = QHBoxLayout()
         
         cap_label = QLabel("Maximum Dimming Safety Cap:")
-        cap_label.setStyleSheet("color: #FFFFFF; font-weight: 500;")
+        cap_label.setStyleSheet("color: #FFFFFF; font-weight: 500; background: transparent;")
         cap_header_layout.addWidget(cap_label)
 
-        self.cap_val_label = QLabel(f"{self.config_manager.get('max_dim_limit', 90)}%")
-        self.cap_val_label.setStyleSheet("color: #00FF66; font-weight: bold;")
+        max_limit = self.config_manager.get("max_dim_limit", 95)
+        self.cap_val_label = QLabel(f"{max_limit}%")
+        self.cap_val_label.setStyleSheet("color: #00FF66; font-weight: bold; background: transparent;")
         cap_header_layout.addWidget(self.cap_val_label)
         cap_header_layout.addStretch()
         cap_layout.addLayout(cap_header_layout)
 
         self.cap_slider = QSlider(Qt.Orientation.Horizontal)
         self.cap_slider.setRange(50, 95)
-        self.cap_slider.setValue(self.config_manager.get("max_dim_limit", 90))
+        self.cap_slider.setValue(max_limit)
+        self.cap_slider.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cap_slider.valueChanged.connect(self._on_cap_slider_changed)
         cap_layout.addWidget(self.cap_slider)
 
@@ -120,15 +102,7 @@ class SettingsView(QWidget):
         success = AutoStartManager.set_autostart(checked)
         self.config_manager.set("auto_start", checked)
         if not success:
-            self.chk_autostart.setChecked(not checked)
-
-    def _on_click_through_toggled(self, checked: bool):
-        self.overlay_manager.update_click_through(checked)
-
-    def _on_color_changed(self, idx: int):
-        hex_code = self.color_combo.currentData()
-        self.overlay_manager.update_overlay_color(hex_code)
-        self.settings_changed.emit()
+            self.toggle_autostart.setChecked(not checked)
 
     def _on_cap_slider_changed(self, val: int):
         self.cap_val_label.setText(f"{val}%")

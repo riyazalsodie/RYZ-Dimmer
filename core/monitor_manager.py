@@ -3,6 +3,14 @@ from typing import List, Dict
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QScreen
 
+if sys.platform == "win32":
+    try:
+        import win32api
+    except ImportError:
+        win32api = None
+else:
+    win32api = None
+
 class MonitorInfo:
     def __init__(self, screen: QScreen, index: int):
         self.screen = screen
@@ -15,12 +23,38 @@ class MonitorInfo:
         self.x = self.geometry.x()
         self.y = self.geometry.y()
         self.refresh_rate = int(screen.refreshRate())
-        self.device_pixel_ratio = screen.devicePixelRatio()
+        
+        # Determine human readable monitor model name
+        self.model_name = self._get_friendly_name()
+
+    def _get_friendly_name(self) -> str:
+        """Retrieves actual hardware model / device name of the monitor."""
+        manu = self.screen.manufacturer()
+        model = self.screen.model()
+        
+        if manu and model and manu != "Unknown" and model != "Unknown":
+            return f"{manu} {model}"
+        elif model and model != "Unknown":
+            return model
+            
+        if sys.platform == "win32" and win32api:
+            try:
+                # Enumerate display device monitor string
+                dev = win32api.EnumDisplayDevices(self.name, 0)
+                if dev and dev.DeviceString:
+                    return dev.DeviceString
+            except Exception:
+                pass
+                
+        # Clean fallback for Windows screen names like \\.\DISPLAY1
+        clean_name = self.name.replace("\\\\.\\", "").replace("DISPLAY", "Display ")
+        return f"Monitor ({clean_name})"
 
     def to_dict(self) -> dict:
         return {
             "index": self.index,
             "name": self.name,
+            "model_name": self.model_name,
             "is_primary": self.is_primary,
             "resolution": f"{self.width}x{self.height}",
             "position": f"({self.x}, {self.y})",

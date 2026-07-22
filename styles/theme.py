@@ -1,27 +1,72 @@
-# OLED Black & Cyber Green Theme for RYZ Dimmer
-
-OLED_BLACK = "#050505"
-CARD_BLACK = "#101214"
-CARD_HOVER = "#181B1F"
-BORDER_DARK = "#22262E"
-CYBER_GREEN = "#00FF66"
-CYBER_GREEN_HOVER = "#33FF85"
-CYBER_GREEN_DARK = "#00B347"
-TEXT_PRIMARY = "#FFFFFF"
-TEXT_MUTED = "#8E95A5"
-TEXT_GREEN = "#80FFB5"
-RED_ALERT = "#FF453A"
+# OLED Pure Black (#000000) & Cyber Green Modern Theme for RYZ Dimmer
 
 STYLESHEET = """
-/* Global Application Styles */
+/* Global Application Settings - Pure Pitch Black */
 QWidget {
-    background-color: #050505;
+    background-color: #000000;
     color: #FFFFFF;
     font-family: 'Segoe UI', 'Inter', -apple-system, sans-serif;
     font-size: 13px;
+    selection-background-color: #00FF66;
+    selection-color: #000000;
 }
 
-/* Scroll Area & Container */
+/* Outer Window Frame with Rounded Corners */
+QFrame#OuterFrame {
+    background-color: #000000;
+    border: 1px solid #1E2530;
+    border-radius: 20px;
+}
+
+/* Header Frame */
+#HeaderFrame {
+    background-color: #000000;
+    border-bottom: 1px solid #181E26;
+    border-top-left-radius: 20px;
+    border-top-right-radius: 20px;
+}
+
+#AppTitle {
+    color: #00FF66;
+    font-size: 17px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    background-color: transparent;
+}
+
+/* Navigation Buttons */
+QPushButton.NavButton {
+    background-color: #000000;
+    color: #8E95A5;
+    border: 1px solid #1A202A;
+    border-radius: 10px;
+    padding: 8px 20px;
+    font-weight: 700;
+    font-size: 13px;
+}
+
+QPushButton.NavButton:hover {
+    color: #00FF66;
+    border-color: #00FF66;
+    background-color: #080808;
+}
+
+QPushButton.NavButton:checked {
+    color: #000000;
+    background-color: #00FF66;
+    font-weight: 800;
+    border: 1px solid #00FF66;
+}
+
+/* Master Control Panel */
+#MasterPanel {
+    background-color: #050505;
+    border: 1px solid #1E2530;
+    border-radius: 16px;
+    padding: 10px;
+}
+
+/* Scroll Area & Custom Green Scrollbar */
 QScrollArea {
     border: none;
     background-color: transparent;
@@ -31,22 +76,21 @@ QScrollArea > QWidget > QWidget {
     background-color: transparent;
 }
 
-/* Custom Scrollbars */
 QScrollBar:horizontal {
-    height: 10px;
-    background: #0C0E10;
-    border-radius: 5px;
+    height: 8px;
+    background: #000000;
+    border-radius: 4px;
     margin: 0px;
 }
 
 QScrollBar::handle:horizontal {
     background: #00FF66;
     min-width: 30px;
-    border-radius: 5px;
+    border-radius: 4px;
 }
 
 QScrollBar::handle:horizontal:hover {
-    background: #33FF85;
+    background: #00FF66;
 }
 
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
@@ -55,20 +99,20 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
 }
 
 QScrollBar:vertical {
-    width: 10px;
-    background: #0C0E10;
-    border-radius: 5px;
+    width: 8px;
+    background: #000000;
+    border-radius: 4px;
     margin: 0px;
 }
 
 QScrollBar::handle:vertical {
     background: #00FF66;
     min-height: 30px;
-    border-radius: 5px;
+    border-radius: 4px;
 }
 
 QScrollBar::handle:vertical:hover {
-    background: #33FF85;
+    background: #00FF66;
 }
 
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
@@ -76,179 +120,174 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     background: none;
 }
 
-/* Frameless Header & Nav Buttons */
-#HeaderFrame {
-    background-color: #0C0E10;
-    border-bottom: 1px solid #1F232B;
-    border-top-left-radius: 16px;
-    border-top-right-radius: 16px;
+/* Monitor Cards */
+#MonitorCard {
+    background-color: #050505;
+    border: 1px solid #1E2530;
+    border-radius: 18px;
 }
 
-#AppTitle {
-    color: #00FF66;
-    font-size: 16px;
-    font-weight: bold;
-    letter-spacing: 1px;
-}
-
-.NavButton {
-    background-color: transparent;
-    color: #8E95A5;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    padding: 6px 16px;
-    font-weight: 600;
-}
-
-.NavButton:hover {
-    color: #FFFFFF;
-    background-color: #16191E;
-}
-
-.NavButton:checked {
-    color: #050505;
-    background-color: #00FF66;
-    font-weight: bold;
+#MonitorCard:hover {
     border: 1px solid #00FF66;
 }
 
-/* Action Buttons */
-QPushButton {
-    background-color: #14171C;
+/* Badges */
+#BadgePrimary {
+    background-color: rgba(0, 255, 102, 0.15);
+    color: #00FF66;
+    border: 1px solid #00FF66;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+}
+
+#BadgeSecondary {
+    background-color: rgba(142, 149, 165, 0.1);
+    color: #8E95A5;
+    border: 1px solid #232A36;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+#DimmerValueBadge {
+    color: #00FF66;
+    font-size: 26px;
+    font-weight: 800;
+    background-color: transparent;
+}
+
+/* Preset Pill Buttons */
+QPushButton.PresetButton {
+    background-color: #0A0D12;
     color: #FFFFFF;
-    border: 1px solid #242933;
+    border: 1px solid #1C232E;
+    border-radius: 10px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    min-height: 20px;
+}
+
+QPushButton.PresetButton:hover {
+    background-color: #121822;
+    color: #00FF66;
+    border-color: #00FF66;
+}
+
+QPushButton.PresetButton[active="true"] {
+    background-color: #00FF66;
+    color: #000000;
+    border: 1px solid #00FF66;
+    font-weight: 800;
+}
+
+/* Card Main Toggle Button */
+QPushButton#ToggleDimmerBtn {
+    background-color: #0A0D12;
+    color: #FFFFFF;
+    border: 1px solid #1C232E;
+    border-radius: 12px;
+    padding: 8px 16px;
+    font-size: 12px;
+    font-weight: 700;
+    min-height: 24px;
+}
+
+QPushButton#ToggleDimmerBtn:hover {
+    border-color: #00FF66;
+    color: #00FF66;
+    background-color: #121822;
+}
+
+QPushButton#ToggleDimmerBtn[active="true"] {
+    background-color: #00FF66;
+    color: #000000;
+    border: 1px solid #00FF66;
+    font-weight: 800;
+}
+
+/* Generic Action Buttons */
+QPushButton {
+    background-color: #07090C;
+    color: #FFFFFF;
+    border: 1px solid #1C232E;
     border-radius: 10px;
     padding: 8px 16px;
     font-weight: 600;
 }
 
 QPushButton:hover {
-    background-color: #1E232B;
+    background-color: #101620;
     border-color: #00FF66;
     color: #00FF66;
 }
 
 QPushButton:pressed {
     background-color: #00FF66;
-    color: #050505;
+    color: #000000;
 }
 
-QPushButton#PrimaryButton {
-    background-color: #00FF66;
-    color: #050505;
-    border: 1px solid #00FF66;
-    font-weight: bold;
-}
-
-QPushButton#PrimaryButton:hover {
-    background-color: #33FF85;
-    border-color: #33FF85;
-}
-
-/* Preset Pill Buttons */
-.PresetButton {
-    background-color: #12151A;
-    color: #8E95A5;
-    border: 1px solid #20252E;
-    border-radius: 6px;
-    padding: 4px 8px;
-    font-size: 11px;
-    font-weight: bold;
-}
-
-.PresetButton:hover {
-    background-color: #00FF66;
-    color: #050505;
-    border-color: #00FF66;
-}
-
-/* Sliders */
+/* Premium Modern Sleek Control Slider */
 QSlider::groove:horizontal {
-    border: 1px solid #20242C;
+    border: 1px solid #161D26;
     height: 8px;
-    background: #0E1013;
+    background: #080A0E;
     margin: 0px;
     border-radius: 4px;
 }
 
 QSlider::sub-page:horizontal {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #00B347, stop:1 #00FF66);
+    background: #00FF66;
+    border: none;
     border-radius: 4px;
 }
 
 QSlider::handle:horizontal {
-    background: #FFFFFF;
-    border: 2px solid #00FF66;
-    width: 20px;
-    height: 20px;
-    margin: -6px 0;
-    border-radius: 10px;
+    background: #00FF66;
+    border: 2px solid #000000;
+    width: 18px;
+    height: 18px;
+    margin: -5px 0;
+    border-radius: 9px;
 }
 
 QSlider::handle:horizontal:hover {
     background: #00FF66;
-    border: 2px solid #FFFFFF;
+    border: 2px solid #000000;
 }
 
-/* Cards */
-#MonitorCard {
-    background-color: #101215;
-    border: 1px solid #1E222A;
-    border-radius: 16px;
+QSlider::handle:horizontal:pressed {
+    background: #00FF66;
+    border: 2px solid #000000;
 }
 
-#MonitorCard:hover {
-    border: 1px solid #00FF66;
-    background-color: #13161A;
-}
-
-/* Badges & Labels */
-#BadgePrimary {
-    background-color: rgba(0, 255, 102, 0.15);
-    color: #00FF66;
-    border: 1px solid #00FF66;
-    border-radius: 6px;
-    padding: 2px 8px;
-    font-size: 10px;
-    font-weight: bold;
-}
-
-#BadgeSecondary {
-    background-color: rgba(142, 149, 165, 0.1);
-    color: #8E95A5;
-    border: 1px solid #2A2F3A;
-    border-radius: 6px;
-    padding: 2px 8px;
-    font-size: 10px;
-}
-
-#DimmerValueBadge {
-    color: #00FF66;
-    font-size: 22px;
-    font-weight: bold;
-}
-
-/* Group Boxes / Settings Section */
+/* Settings Card Sections */
 #SettingsSection {
-    background-color: #101215;
-    border: 1px solid #1E222A;
-    border-radius: 16px;
-    padding: 16px;
+    background-color: #050505;
+    border: 1px solid #1E2530;
+    border-radius: 18px;
+    padding: 20px;
 }
 
-/* Checkboxes & Radio Buttons */
+/* Form Inputs & Checkboxes */
 QCheckBox {
-    spacing: 10px;
+    spacing: 12px;
     color: #FFFFFF;
-    font-weight: 500;
+    font-weight: 600;
+    font-size: 13px;
+    background-color: transparent;
 }
 
 QCheckBox::indicator {
-    width: 18px;
-    height: 18px;
-    border-radius: 5px;
-    border: 1px solid #2C323E;
-    background-color: #0E1013;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    border: 1px solid #28313F;
+    background-color: #000000;
 }
 
 QCheckBox::indicator:hover {
@@ -258,31 +297,5 @@ QCheckBox::indicator:hover {
 QCheckBox::indicator:checked {
     background-color: #00FF66;
     border-color: #00FF66;
-    image: url(none);
-}
-
-/* Combobox */
-QComboBox {
-    background-color: #14171C;
-    color: #FFFFFF;
-    border: 1px solid #242933;
-    border-radius: 8px;
-    padding: 6px 12px;
-}
-
-QComboBox:hover {
-    border-color: #00FF66;
-}
-
-QComboBox::drop-down {
-    border: none;
-    width: 24px;
-}
-
-QComboBox QAbstractItemView {
-    background-color: #101215;
-    border: 1px solid #00FF66;
-    selection-background-color: #00FF66;
-    selection-color: #050505;
 }
 """
