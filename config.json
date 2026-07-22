@@ -1,0 +1,13 @@
+{
+    "monitors": {
+        "\\\\.\\DISPLAY2": 90,
+        "MSI MP223": 0
+    },
+    "master_dimmer": 0,
+    "auto_start": false,
+    "minimize_to_tray": true,
+    "start_minimized": false,
+    "click_through": true,
+    "max_dim_limit": 90,
+    "overlay_color": "#000000"
+}
