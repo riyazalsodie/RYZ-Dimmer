@@ -1,6 +1,9 @@
 import os
 import json
+import winreg
 from PyQt6.QtCore import QObject, pyqtSignal
+
+REG_SUBKEY = r"Software\RYZDimmer"
 
 DEFAULT_CONFIG = {
     "monitors": {},             # monitor_name: dim_level (0-95)
@@ -16,32 +19,112 @@ DEFAULT_CONFIG = {
 class ConfigManager(QObject):
     config_changed = pyqtSignal(dict)
     
-    def __init__(self, config_file="config.json"):
+    def __init__(self, old_json_path="config.json"):
         super().__init__()
-        self.config_file = os.path.abspath(config_file)
+        self.old_json_path = os.path.abspath(old_json_path)
         self.config = self.load_config()
-        
+
+    def _open_reg_key(self, access=winreg.KEY_READ):
+        try:
+            return winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_SUBKEY, 0, access)
+        except FileNotFoundError:
+            return None
+
     def load_config(self) -> dict:
         cfg = DEFAULT_CONFIG.copy()
-        if os.path.exists(self.config_file):
+
+        # Check if legacy config.json exists to perform migration to Registry
+        if os.path.exists(self.old_json_path):
             try:
-                with open(self.config_file, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                    cfg.update(data)
+                with open(self.old_json_path, 'r', encoding='utf-8') as f:
+                    json_data = json.load(f)
+                    cfg.update(json_data)
+                print(f"[ConfigManager] Migrating legacy config.json to Windows Registry (HKCU\\{REG_SUBKEY})...")
+                self.config = cfg
+                self.save_config()
+                # Remove legacy config.json file
+                os.remove(self.old_json_path)
+                print("[ConfigManager] Migration complete. Legacy config.json removed.")
+                return cfg
             except Exception as e:
-                print(f"[ConfigManager] Error loading config: {e}")
+                print(f"[ConfigManager] Migration error: {e}")
+
+        # Read from Windows Registry HKCU\Software\RYZDimmer
+        key = self._open_reg_key(winreg.KEY_READ)
+        if key:
+            try:
+                # 1. monitors dict (JSON string)
+                try:
+                    mon_str, _ = winreg.QueryValueEx(key, "monitors")
+                    cfg["monitors"] = json.loads(mon_str)
+                except (FileNotFoundError, json.JSONDecodeError):
+                    pass
+
+                # 2. integer & boolean fields
+                for int_key in ["master_dimmer", "max_dim_limit"]:
+                    try:
+                        val, _ = winreg.QueryValueEx(key, int_key)
+                        cfg[int_key] = int(val)
+                    except (FileNotFoundError, ValueError):
+                        pass
+
+                for bool_key in ["auto_start", "minimize_to_tray", "start_minimized"]:
+                    try:
+                        val, _ = winreg.QueryValueEx(key, bool_key)
+                        cfg[bool_key] = bool(val)
+                    except FileNotFoundError:
+                        pass
+
+                # 3. overlay_color string
+                try:
+                    color_val, _ = winreg.QueryValueEx(key, overlay_color)
+                    cfg["overlay_color"] = color_val
+                except (FileNotFoundError, NameError):
+                    try:
+                        color_val, _ = winreg.QueryValueEx(key, "overlay_color")
+                        cfg["overlay_color"] = color_val
+                    except FileNotFoundError:
+                        pass
+
+                winreg.CloseKey(key)
+            except Exception as e:
+                print(f"[ConfigManager] Registry read error: {e}")
+
         # Enforce click_through to always be True
         cfg["click_through"] = True
         return cfg
 
     def save_config(self):
+        """Saves configuration settings directly into Windows Registry under HKCU\\Software\\RYZDimmer."""
         try:
             self.config["click_through"] = True
-            with open(self.config_file, 'w', encoding='utf-8') as f:
-                json.dump(self.config, f, indent=4)
+            key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, REG_SUBKEY)
+
+            # Store monitors as JSON string
+            monitors_json = json.dumps(self.config.get("monitors", {}))
+            winreg.SetValueEx(key, "monitors", 0, winreg.REG_SZ, monitors_json)
+
+            # Store primitive values
+            winreg.SetValueEx(key, "master_dimmer", 0, winreg.REG_DWORD, int(self.config.get("master_dimmer", 0)))
+            winreg.SetValueEx(key, "auto_start", 0, winreg.REG_DWORD, 1 if self.config.get("auto_start", False) else 0)
+            winreg.SetValueEx(key, "minimize_to_tray", 0, winreg.REG_DWORD, 1 if self.config.get("minimize_to_tray", True) else 0)
+            winreg.SetValueEx(key, "start_minimized", 0, winreg.REG_DWORD, 1 if self.config.get("start_minimized", False) else 0)
+            winreg.SetValueEx(key, "click_through", 0, winreg.REG_DWORD, 1)
+            winreg.SetValueEx(key, "max_dim_limit", 0, winreg.REG_DWORD, int(self.config.get("max_dim_limit", 95)))
+            winreg.SetValueEx(key, "overlay_color", 0, winreg.REG_SZ, str(self.config.get("overlay_color", "#000000")))
+
+            winreg.CloseKey(key)
+            
+            # Clean up config.json if it exists on disk
+            if os.path.exists(self.old_json_path):
+                try:
+                    os.remove(self.old_json_path)
+                except Exception:
+                    pass
+
             self.config_changed.emit(self.config)
         except Exception as e:
-            print(f"[ConfigManager] Error saving config: {e}")
+            print(f"[ConfigManager] Error saving config to Registry: {e}")
 
     def get(self, key, default=None):
         if key == "click_through":
