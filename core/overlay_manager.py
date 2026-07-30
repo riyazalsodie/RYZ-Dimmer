@@ -1,7 +1,7 @@
 import sys
 import ctypes
 from typing import Dict
-from PyQt6.QtCore import Qt, QRect
+from PyQt6.QtCore import Qt, QRect, QTimer
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtGui import QColor, QPainter, QBrush
 
@@ -39,6 +39,11 @@ class DimmerOverlayWindow(QWidget):
 
         self.setGeometry(geometry)
 
+        # Periodically ensure overlay stays on top (prevents going behind windows when switching apps)
+        self.topmost_timer = QTimer(self)
+        self.topmost_timer.timeout.connect(self.keep_on_top)
+        self.topmost_timer.start(1000)
+
     def paintEvent(self, event):
         """Paints the translucent dimming overlay onto the window rect."""
         if self.current_dim_level <= 0:
@@ -66,11 +71,27 @@ class DimmerOverlayWindow(QWidget):
                 self.raise_()
                 if sys.platform == "win32":
                     self.apply_win32_styles()
+                self.keep_on_top()
 
     def set_overlay_color(self, hex_color: str):
         self.color_hex = hex_color
         if self.isVisible():
             self.update()
+
+    def keep_on_top(self):
+        """Forces the window to stay at the top of the Z-order without grabbing focus."""
+        if self.isVisible():
+            if sys.platform == "win32":
+                try:
+                    hwnd = int(self.winId())
+                    if hwnd:
+                        user32 = ctypes.windll.user32
+                        # HWND_TOPMOST = -1, SWP_NOACTIVATE = 0x0010
+                        user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | 0x0010)
+                except Exception as e:
+                    print(f"[DimmerOverlayWindow] keep_on_top error: {e}")
+            else:
+                self.raise_()
 
     def apply_win32_styles(self):
         """Applies WS_EX_TRANSPARENT via Win32 API to make mouse clicks pass 100% through to underlying windows."""

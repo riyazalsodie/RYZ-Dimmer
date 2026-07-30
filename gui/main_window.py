@@ -1,18 +1,93 @@
 import os
 import sys
 from PyQt6.QtCore import (
-    Qt, QPoint, QSize, QRectF, QPropertyAnimation, QEasingCurve, QParallelAnimationGroup
+    Qt, QPoint, QSize, QRectF, QPropertyAnimation, QEasingCurve, QParallelAnimationGroup, pyqtProperty
 )
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, 
-    QPushButton, QScrollArea, QStackedWidget, QFrame, QSlider,
+    QPushButton, QScrollArea, QStackedWidget, QFrame,
     QGraphicsOpacityEffect
 )
-from PyQt6.QtGui import QIcon, QPixmap, QColor, QMouseEvent, QPainterPath, QRegion
+from PyQt6.QtGui import QIcon, QPixmap, QColor, QMouseEvent, QPainterPath, QRegion, QPainter, QBrush, QPen
 
 from gui.monitor_card import MonitorCard
+from gui.slider import ModernSlider
 from gui.settings_view import SettingsView
 from styles.theme import STYLESHEET
+
+class AntiAliasedOuterFrame(QFrame):
+    """Custom QFrame that paints anti-aliased 20px rounded corners with 32-bit alpha transparency."""
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        
+        rect = QRectF(self.rect()).adjusted(0.6, 0.6, -0.6, -0.6)
+        
+        # Paint ultra-smooth 20px anti-aliased rounded outer frame
+        painter.setBrush(QBrush(QColor("#000000")))
+        painter.setPen(QPen(QColor("#1E2530"), 1.2))
+        painter.drawRoundedRect(rect, 20.0, 20.0)
+
+class RotatingIconButton(QPushButton):
+    """Custom icon button with smooth 180° rotation animation when clicked."""
+    def __init__(self, svg_path: str, parent=None):
+        super().__init__(parent)
+        self.svg_path = svg_path
+        self._rotation_angle = 0.0
+        
+        self.setIcon(QIcon(svg_path))
+        self.setIconSize(QSize(18, 18))
+        self.setFixedSize(30, 30)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                border: none;
+                border-radius: 6px;
+                padding: 4px;
+            }
+            QPushButton:hover {
+                background-color: #101010;
+            }
+        """)
+
+        self._anim = QPropertyAnimation(self, b"rotation_angle", self)
+        self._anim.setDuration(300)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    @pyqtProperty(float)
+    def rotation_angle(self):
+        return self._rotation_angle
+
+    @rotation_angle.setter
+    def rotation_angle(self, angle: float):
+        self._rotation_angle = angle
+        self.update()
+
+    def rotate_to(self, target_angle: float):
+        self._anim.stop()
+        self._anim.setStartValue(self._rotation_angle)
+        self._anim.setEndValue(target_angle)
+        self._anim.start()
+
+    def paintEvent(self, event):
+        if self._rotation_angle != 0.0:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+            rect = self.rect()
+            painter.translate(rect.center())
+            painter.rotate(self._rotation_angle)
+            painter.translate(-rect.center())
+
+            pixmap = QIcon(self.svg_path).pixmap(self.iconSize())
+            x = int((self.width() - pixmap.width()) / 2)
+            y = int((self.height() - pixmap.height()) / 2)
+            painter.drawPixmap(x, y, pixmap)
+        else:
+            super().paintEvent(event)
 
 class AnimatedStackedWidget(QStackedWidget):
     """Custom QStackedWidget featuring smooth direction-aware slide & fade animations during page transitions."""
@@ -69,11 +144,11 @@ class AnimatedStackedWidget(QStackedWidget):
         self.anim_group.start()
 
 class TitleBar(QFrame):
-    """Custom frameless header bar with app logo, tab navigation, pin-to-top button, and window controls."""
+    """Custom frameless header bar with app logo, rotating settings icon button, pin-to-top button, and window controls."""
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("HeaderFrame")
-        self.setFixedHeight(48)
+        self.setFixedHeight(50)
         self._drag_pos = None
         self.is_pinned = False
 
@@ -84,6 +159,7 @@ class TitleBar(QFrame):
         assets_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets")
         self.pin_off_path = os.path.join(assets_dir, "pin_off.svg")
         self.pin_on_path = os.path.join(assets_dir, "pin_on.svg")
+        self.settings_svg_path = os.path.join(assets_dir, "settings.svg")
 
         # App Icon & Title
         icon_path = os.path.join(assets_dir, "icon.png")
@@ -97,23 +173,9 @@ class TitleBar(QFrame):
         title_label.setObjectName("AppTitle")
         layout.addWidget(title_label)
 
-        layout.addSpacing(14)
-
-        # Navigation Bar Pills
-        self.btn_monitors = QPushButton("Monitors Dashboard")
-        self.btn_monitors.setCheckable(True)
-        self.btn_monitors.setChecked(True)
-        self.btn_monitors.setCursor(Qt.CursorShape.PointingHandCursor)
-        layout.addWidget(self.btn_monitors)
-
-        self.btn_settings = QPushButton("Settings")
-        self.btn_settings.setCheckable(True)
-        self.btn_settings.setCursor(Qt.CursorShape.PointingHandCursor)
-        layout.addWidget(self.btn_settings)
-
         layout.addStretch()
 
-        # Pin to Top Button (Left of Minimize)
+        # Pin to Top Button (Left of Settings)
         self.btn_pin = QPushButton()
         if os.path.exists(self.pin_off_path):
             self.btn_pin.setIcon(QIcon(self.pin_off_path))
@@ -134,6 +196,11 @@ class TitleBar(QFrame):
         self.btn_pin.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_pin.clicked.connect(self.toggle_always_on_top)
         layout.addWidget(self.btn_pin)
+
+        # Settings Gear Button with 180° rotation animation
+        self.btn_settings = RotatingIconButton(self.settings_svg_path)
+        self.btn_settings.setToolTip("Toggle Settings Page")
+        layout.addWidget(self.btn_settings)
 
         # Minimize Button (SVG)
         self.btn_min = QPushButton()
@@ -217,35 +284,22 @@ class MainWindow(QMainWindow):
         self.overlay_manager = overlay_manager
         self.cards = {}
         self._updating_master_slider = False
+        self._is_settings_open = False
 
-        # Frameless window configuration with rounded corner mask
+        # Frameless window configuration with 32-bit alpha transparency
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.resize(650, 520)
-        self.setMinimumSize(380, 480)
+        self.resize(542, 465)
+        self.setMinimumSize(320, 440)
 
         self.init_ui()
         self.monitor_manager.screens_changed.connect(self.reload_monitors)
         self.overlay_manager.sync_overlays()
 
-    def resizeEvent(self, event):
-        """Enforces a smooth 20px rounded corner mask across the entire window frame."""
-        super().resizeEvent(event)
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()), 20, 20)
-        region = QRegion(path.toFillPolygon().toPolygon())
-        self.setMask(region)
-
     def init_ui(self):
-        self.outer_frame = QFrame()
+        # Use custom AntiAliasedOuterFrame for ultra-smooth 20px vector rounded corners
+        self.outer_frame = AntiAliasedOuterFrame()
         self.outer_frame.setObjectName("OuterFrame")
-        self.outer_frame.setStyleSheet("""
-            QFrame#OuterFrame {
-                background-color: #000000;
-                border: 1px solid #1E2530;
-                border-radius: 20px;
-            }
-        """)
 
         outer_layout = QVBoxLayout(self.outer_frame)
         outer_layout.setContentsMargins(0, 0, 0, 0)
@@ -253,8 +307,7 @@ class MainWindow(QMainWindow):
 
         # TitleBar Header
         self.title_bar = TitleBar(self)
-        self.title_bar.btn_monitors.clicked.connect(self._show_monitors_view)
-        self.title_bar.btn_settings.clicked.connect(self._show_settings_view)
+        self.title_bar.btn_settings.clicked.connect(self.toggle_settings_page)
         self.title_bar.btn_min.clicked.connect(self.showMinimized)
         self.title_bar.btn_close.clicked.connect(self.close)
         outer_layout.addWidget(self.title_bar)
@@ -263,7 +316,7 @@ class MainWindow(QMainWindow):
         self.stacked_widget = AnimatedStackedWidget()
         self.stacked_widget.setStyleSheet("""
             QStackedWidget {
-                background-color: #000000;
+                background-color: transparent;
                 border-bottom-left-radius: 20px;
                 border-bottom-right-radius: 20px;
             }
@@ -273,13 +326,13 @@ class MainWindow(QMainWindow):
         self.monitors_view = QWidget()
         self.monitors_view.setStyleSheet("""
             QWidget {
-                background-color: #000000;
+                background-color: transparent;
                 border-bottom-left-radius: 20px;
                 border-bottom-right-radius: 20px;
             }
         """)
         mon_layout = QVBoxLayout(self.monitors_view)
-        mon_layout.setContentsMargins(18, 12, 18, 16)
+        mon_layout.setContentsMargins(18, 12, 18, 14)
         mon_layout.setSpacing(10)
 
         # Top: Horizontal Scroll Area for Monitors Cards
@@ -325,7 +378,7 @@ class MainWindow(QMainWindow):
 
         # Master Dimmer Slider
         max_limit = self.config_manager.get("max_dim_limit", 95)
-        self.master_slider = QSlider(Qt.Orientation.Horizontal)
+        self.master_slider = ModernSlider(Qt.Orientation.Horizontal)
         self.master_slider.setRange(0, max_limit)
         self.master_slider.setValue(0)
         self.master_slider.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -340,7 +393,7 @@ class MainWindow(QMainWindow):
         self.settings_view = SettingsView(self.config_manager, self.overlay_manager)
         self.settings_view.setStyleSheet("""
             QWidget {
-                background-color: #000000;
+                background-color: transparent;
                 border-bottom-left-radius: 20px;
                 border-bottom-right-radius: 20px;
             }
@@ -352,8 +405,18 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.outer_frame)
 
         self.setStyleSheet(STYLESHEET)
-        self._update_nav_styles()
         self.reload_monitors()
+
+    def toggle_settings_page(self):
+        self._is_settings_open = not self._is_settings_open
+        target_index = 1 if self._is_settings_open else 0
+        target_angle = 180.0 if self._is_settings_open else 0.0
+
+        # Animate gear icon 180° rotation
+        self.title_bar.btn_settings.rotate_to(target_angle)
+
+        # Slide & fade page transition
+        self.stacked_widget.setCurrentIndexAnimated(target_index)
 
     def reload_monitors(self):
         """Populates monitor cards and resizes window to fit exact width of connected monitor cards."""
@@ -375,15 +438,15 @@ class MainWindow(QMainWindow):
             self.cards[m.name] = card
             self.cards_layout.addWidget(card)
 
-        # Calculate comfortable window width for connected cards with generous padding
+        # Calculate exact window width for connected cards (18px left + cards + spacing + 18px right + 2px border)
         num_mon = len(monitors)
-        card_w = 255
+        card_w = 245
         spacing = 14
-        padding = 85
-        needed_width = (num_mon * card_w) + max(0, (num_mon - 1) * spacing) + padding
+        margin_padding = 38  # 18px left + 18px right + 2px frame border
+        needed_width = (num_mon * card_w) + max(0, (num_mon - 1) * spacing) + margin_padding
         
-        fit_width = max(650, min(needed_width, 1100))
-        self.resize(fit_width, 520)
+        fit_width = max(542, min(needed_width, 1100))
+        self.resize(fit_width, 465)
 
         self.overlay_manager.sync_overlays()
 
@@ -405,59 +468,7 @@ class MainWindow(QMainWindow):
         for card in self.cards.values():
             card.set_dim(dim_level)
         self.overlay_manager.set_all_monitors_dim(dim_level)
-
-    def _update_nav_styles(self):
-        is_mon = self.title_bar.btn_monitors.isChecked()
-        if is_mon:
-            self.title_bar.btn_monitors.setStyleSheet("""
-                background-color: #00FF66;
-                color: #000000;
-                font-weight: 800;
-                border: 1px solid #00FF66;
-                border-radius: 8px;
-                padding: 5px 14px;
-                font-size: 11px;
-            """)
-            self.title_bar.btn_settings.setStyleSheet("""
-                background-color: #000000;
-                color: #8E95A5;
-                font-weight: 700;
-                border: 1px solid #1A202A;
-                border-radius: 8px;
-                padding: 5px 14px;
-                font-size: 11px;
-            """)
-        else:
-            self.title_bar.btn_monitors.setStyleSheet("""
-                background-color: #000000;
-                color: #8E95A5;
-                font-weight: 700;
-                border: 1px solid #1A202A;
-                border-radius: 8px;
-                padding: 5px 14px;
-                font-size: 11px;
-            """)
-            self.title_bar.btn_settings.setStyleSheet("""
-                background-color: #00FF66;
-                color: #000000;
-                font-weight: 800;
-                border: 1px solid #00FF66;
-                border-radius: 8px;
-                padding: 5px 14px;
-                font-size: 11px;
-            """)
-
-    def _show_monitors_view(self):
-        self.title_bar.btn_monitors.setChecked(True)
-        self.title_bar.btn_settings.setChecked(False)
-        self._update_nav_styles()
-        self.stacked_widget.setCurrentIndexAnimated(0)
-
-    def _show_settings_view(self):
-        self.title_bar.btn_monitors.setChecked(False)
-        self.title_bar.btn_settings.setChecked(True)
-        self._update_nav_styles()
-        self.stacked_widget.setCurrentIndexAnimated(1)
+        self.config_manager.set("master_dimmer", dim_level)
 
     def _on_settings_updated(self):
         color_hex = self.config_manager.get("overlay_color", "#000000")

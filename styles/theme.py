@@ -5,10 +5,57 @@ STYLESHEET = """
 QWidget {
     background-color: #000000;
     color: #FFFFFF;
-    font-family: 'Segoe UI', 'Inter', -apple-system, sans-serif;
+    font-family: 'Nasalization', 'Segoe UI', 'Inter', -apple-system, sans-serif;
     font-size: 13px;
     selection-background-color: #00FF66;
     selection-color: #000000;
+}
+
+/* System Tray Context Menu with Rounded Corners */
+QMenu {
+    background-color: #000000;
+    border: 1px solid #1C232E;
+    border-radius: 12px;
+    padding: 6px;
+}
+
+QMenu::item {
+    background-color: transparent;
+    color: #FFFFFF;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-weight: 600;
+    font-size: 12px;
+}
+
+QMenu::item:selected {
+    background-color: #00FF66;
+    color: #000000;
+    font-weight: 800;
+}
+
+QMenu::item:disabled {
+    color: #00FF66;
+    font-weight: 800;
+    background: transparent;
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: #1A202A;
+    margin: 4px 6px;
+}
+
+/* Custom Cyber Green Floating Tooltip Badge */
+QToolTip {
+    background-color: #05070A;
+    color: #00FF66;
+    border: 1px solid #00FF66;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-family: 'Segoe UI', sans-serif;
+    font-size: 11px;
+    font-weight: 700;
 }
 
 /* Outer Window Frame with Rounded Corners */
@@ -230,41 +277,6 @@ QPushButton:pressed {
     background-color: #00FF66;
     color: #000000;
 }
-
-/* Premium Modern Sleek Control Slider */
-QSlider::groove:horizontal {
-    border: 1px solid #161D26;
-    height: 8px;
-    background: #080A0E;
-    margin: 0px;
-    border-radius: 4px;
-}
-
-QSlider::sub-page:horizontal {
-    background: #00FF66;
-    border: none;
-    border-radius: 4px;
-}
-
-QSlider::handle:horizontal {
-    background: #00FF66;
-    border: 2px solid #000000;
-    width: 18px;
-    height: 18px;
-    margin: -5px 0;
-    border-radius: 9px;
-}
-
-QSlider::handle:horizontal:hover {
-    background: #00FF66;
-    border: 2px solid #000000;
-}
-
-QSlider::handle:horizontal:pressed {
-    background: #00FF66;
-    border: 2px solid #000000;
-}
-
 /* Settings Card Sections */
 #SettingsSection {
     background-color: #050505;
