@@ -3,8 +3,8 @@
 
 #define MyAppName "RYZ Dimmer"
 #define MyAppVersion "1.0.0"
-#define MyAppPublisher "RYZ Studio"
-#define MyAppURL "https://github.com/riyazz/ryz-dimmer"
+#define MyAppPublisher "R ! Y 4 Z"
+#define MyAppURL "https://github.com/riyazalsodie/RYZ-Dimmer"
 #define MyAppExeName "RYZ Dimmer.exe"
 
 [Setup]
