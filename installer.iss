@@ -2,7 +2,7 @@
 ; Inno Setup configuration for RYZ Dimmer production release.
 
 #define MyAppName "RYZ Dimmer"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #define MyAppPublisher "R ! Y 4 Z"
 #define MyAppURL "https://github.com/riyazalsodie/RYZ-Dimmer"
 #define MyAppExeName "RYZ Dimmer.exe"
