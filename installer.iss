@@ -17,15 +17,16 @@ AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultDirName={autopf}\{#MyAppName}
 DisableProgramGroupPage=yes
-LicenseFile=E:\RYZ Dimmer\LICENSE
+LicenseFile=LICENSE
 WizardStyle=modern
-OutputDir=E:\RYZ Dimmer\dist
+OutputDir=dist
 OutputBaseFilename=RYZ_Dimmer_Setup
-SetupIconFile=E:\RYZ Dimmer\assets\icon.ico
+SetupIconFile=assets\icon.ico
 Compression=lzma
 SolidCompression=yes
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -34,7 +35,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "E:\RYZ Dimmer\dist\RYZ Dimmer.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\RYZ Dimmer.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

@@ -1,19 +1,26 @@
 import os
-import sys
 from PyQt6.QtCore import (
-    Qt, QPoint, QSize, QRectF, QPropertyAnimation, QEasingCurve, QParallelAnimationGroup, pyqtProperty
+    Qt, QEvent, QPoint, QPointF, QSize, QRectF, QTimer, QPropertyAnimation, QEasingCurve,
+    QParallelAnimationGroup, pyqtProperty, pyqtSignal
 )
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, 
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QScrollArea, QStackedWidget, QFrame,
-    QGraphicsOpacityEffect
+    QGraphicsOpacityEffect, QSystemTrayIcon, QApplication
 )
-from PyQt6.QtGui import QIcon, QPixmap, QColor, QMouseEvent, QPainterPath, QRegion, QPainter, QBrush, QPen
+from PyQt6.QtGui import QIcon, QPixmap, QColor, QMouseEvent, QPainter, QBrush, QPen
 
 from gui.monitor_card import MonitorCard
 from gui.slider import ModernSlider
 from gui.settings_view import SettingsView
 from styles.theme import STYLESHEET
+from core.win32_utils import (
+    IS_WINDOWS,
+    center_on_primary,
+    ensure_window_on_screen,
+    force_foreground,
+    set_topmost,
+)
 
 class AntiAliasedOuterFrame(QFrame):
     """Custom QFrame that paints anti-aliased 20px rounded corners with 32-bit alpha transparency."""
@@ -83,11 +90,104 @@ class RotatingIconButton(QPushButton):
             painter.translate(-rect.center())
 
             pixmap = QIcon(self.svg_path).pixmap(self.iconSize())
+            if pixmap.isNull():
+                # SVG engine unavailable; fall back to text/stylesheet paint.
+                super().paintEvent(event)
+                return
             x = int((self.width() - pixmap.width()) / 2)
             y = int((self.height() - pixmap.height()) / 2)
             painter.drawPixmap(x, y, pixmap)
         else:
             super().paintEvent(event)
+
+class WindowControlButton(QPushButton):
+    """Minimize/Close button that paints its own glyph.
+
+    Drawing the glyph with QPainter means the controls can never disappear just
+    because an SVG plugin/asset failed to load in a packaged build, and the
+    thicker high-contrast strokes stay readable even while the screen is dimmed.
+    """
+
+    def __init__(self, kind: str, parent=None):
+        super().__init__(parent)
+        self.kind = kind
+        self._hovered = False
+
+        self.setFixedSize(32, 30)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        if kind == "close":
+            self.setToolTip("Close")
+            self.setStyleSheet("""
+                QPushButton {
+                    background: transparent;
+                    border: none;
+                    border-radius: 7px;
+                    padding: 0px;
+                }
+                QPushButton:hover {
+                    background-color: #45131A;
+                }
+                QPushButton:pressed {
+                    background-color: #6B1A24;
+                    border: none;
+                }
+            """)
+        else:
+            self.setToolTip("Minimize")
+            self.setStyleSheet("""
+                QPushButton {
+                    background: transparent;
+                    border: none;
+                    border-radius: 7px;
+                    padding: 0px;
+                }
+                QPushButton:hover {
+                    background-color: #141A22;
+                }
+                QPushButton:pressed {
+                    background-color: #1C2530;
+                    border: none;
+                }
+            """)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        # Let Qt paint the stylesheet hover background first.
+        super().paintEvent(event)
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        if self.kind == "close":
+            color = QColor("#FF6B7A") if self._hovered else QColor("#E6EBF2")
+        else:
+            color = QColor("#FFFFFF") if self._hovered else QColor("#D5DCE6")
+
+        pen = QPen(color, 1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+
+        if self.kind == "close":
+            half = 5.0
+            painter.drawLine(QPointF(cx - half, cy - half), QPointF(cx + half, cy + half))
+            painter.drawLine(QPointF(cx - half, cy + half), QPointF(cx + half, cy - half))
+        else:
+            painter.drawLine(QPointF(cx - 6.0, cy), QPointF(cx + 6.0, cy))
+
 
 class AnimatedStackedWidget(QStackedWidget):
     """Custom QStackedWidget featuring smooth direction-aware slide & fade animations during page transitions."""
@@ -145,12 +245,14 @@ class AnimatedStackedWidget(QStackedWidget):
 
 class TitleBar(QFrame):
     """Custom frameless header bar with app logo, rotating settings icon button, pin-to-top button, and window controls."""
-    def __init__(self, parent=None):
+    topmost_toggled = pyqtSignal(bool)
+
+    def __init__(self, parent=None, always_on_top: bool = False):
         super().__init__(parent)
         self.setObjectName("HeaderFrame")
         self.setFixedHeight(50)
         self._drag_pos = None
-        self.is_pinned = False
+        self.is_pinned = bool(always_on_top)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 0, 16, 0)
@@ -177,10 +279,7 @@ class TitleBar(QFrame):
 
         # Pin to Top Button (Left of Settings)
         self.btn_pin = QPushButton()
-        if os.path.exists(self.pin_off_path):
-            self.btn_pin.setIcon(QIcon(self.pin_off_path))
-            self.btn_pin.setIconSize(QSize(16, 16))
-        self.btn_pin.setToolTip("Always on Top (Disabled)")
+        self.btn_pin.setToolTip("Always on Top")
         self.btn_pin.setStyleSheet("""
             QPushButton {
                 background: transparent;
@@ -193,6 +292,7 @@ class TitleBar(QFrame):
             }
         """)
         self.btn_pin.setFixedSize(30, 30)
+        self.btn_pin.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_pin.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_pin.clicked.connect(self.toggle_always_on_top)
         layout.addWidget(self.btn_pin)
@@ -200,68 +300,44 @@ class TitleBar(QFrame):
         # Settings Gear Button with 180° rotation animation
         self.btn_settings = RotatingIconButton(self.settings_svg_path)
         self.btn_settings.setToolTip("Toggle Settings Page")
+        self.btn_settings.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        if QIcon(self.settings_svg_path).pixmap(QSize(18, 18)).isNull():
+            # SVG engine unavailable - keep the button usable with a text glyph.
+            self.btn_settings.setText("⚙")
         layout.addWidget(self.btn_settings)
 
-        # Minimize Button (SVG)
-        self.btn_min = QPushButton()
-        min_svg_path = os.path.join(assets_dir, "minimize.svg")
-        if os.path.exists(min_svg_path):
-            self.btn_min.setIcon(QIcon(min_svg_path))
-            self.btn_min.setIconSize(QSize(16, 16))
-        self.btn_min.setToolTip("Minimize")
-        self.btn_min.setStyleSheet("""
-            QPushButton {
-                background: transparent;
-                border: none;
-                border-radius: 6px;
-                padding: 4px;
-            }
-            QPushButton:hover {
-                background-color: #101010;
-            }
-        """)
-        self.btn_min.setFixedSize(30, 30)
-        self.btn_min.setCursor(Qt.CursorShape.PointingHandCursor)
+        # Minimize Button (painted, no external asset dependency)
+        self.btn_min = WindowControlButton("minimize")
+        self.btn_min.clicked.connect(lambda: self.window().showMinimized())
         layout.addWidget(self.btn_min)
 
-        # Close Button (SVG)
-        self.btn_close = QPushButton()
-        close_svg_path = os.path.join(assets_dir, "close.svg")
-        if os.path.exists(close_svg_path):
-            self.btn_close.setIcon(QIcon(close_svg_path))
-            self.btn_close.setIconSize(QSize(16, 16))
-        self.btn_close.setToolTip("Close")
-        self.btn_close.setStyleSheet("""
-            QPushButton {
-                background: transparent;
-                border: none;
-                border-radius: 6px;
-                padding: 4px;
-            }
-            QPushButton:hover {
-                background-color: #381216;
-            }
-        """)
-        self.btn_close.setFixedSize(30, 30)
-        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        # Close Button (painted, no external asset dependency)
+        self.btn_close = WindowControlButton("close")
         layout.addWidget(self.btn_close)
 
-    def toggle_always_on_top(self):
-        self.is_pinned = not self.is_pinned
-        win = self.window()
-        
-        if self.is_pinned:
-            win.setWindowFlags(win.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
-            if os.path.exists(self.pin_on_path):
-                self.btn_pin.setIcon(QIcon(self.pin_on_path))
-            self.btn_pin.setToolTip("Always on Top (Enabled)")
+        self._apply_pin_appearance()
+
+    def _apply_pin_appearance(self):
+        """Update pin icon/tooltip from the current state without changing z-order."""
+        path = self.pin_on_path if self.is_pinned else self.pin_off_path
+        icon = QIcon(path) if os.path.exists(path) else QIcon()
+        if icon.pixmap(QSize(16, 16)).isNull():
+            self.btn_pin.setIcon(QIcon())
+            self.btn_pin.setText("●" if self.is_pinned else "○")
         else:
-            win.setWindowFlags(win.windowFlags() & ~Qt.WindowType.WindowStaysOnTopHint)
-            if os.path.exists(self.pin_off_path):
-                self.btn_pin.setIcon(QIcon(self.pin_off_path))
-            self.btn_pin.setToolTip("Always on Top (Disabled)")
-            
-        win.show()
+            self.btn_pin.setText("")
+            self.btn_pin.setIcon(icon)
+            self.btn_pin.setIconSize(QSize(16, 16))
+        self.btn_pin.setToolTip("Always on Top (Enabled)" if self.is_pinned else "Always on Top (Disabled)")
+
+    def set_always_on_top(self, enabled: bool):
+        """Reflect the window's actual always-on-top state without re-queuing a signal."""
+        self.is_pinned = bool(enabled)
+        self._apply_pin_appearance()
+
+    def toggle_always_on_top(self):
+        self.set_always_on_top(not self.is_pinned)
+        self.topmost_toggled.emit(self.is_pinned)
 
     def mousePressEvent(self, event: QMouseEvent):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -277,6 +353,8 @@ class TitleBar(QFrame):
         self._drag_pos = None
 
 class MainWindow(QMainWindow):
+    always_on_top_changed = pyqtSignal(bool)
+
     def __init__(self, config_manager, monitor_manager, overlay_manager):
         super().__init__()
         self.config_manager = config_manager
@@ -285,16 +363,40 @@ class MainWindow(QMainWindow):
         self.cards = {}
         self._updating_master_slider = False
         self._is_settings_open = False
+        self._always_on_top = bool(self.config_manager.get("always_on_top", True))
+        self._restoring_position = True
 
-        # Frameless window configuration with 32-bit alpha transparency
+        # Frameless window configuration with 32-bit alpha transparency.
+        # Always-on-top is managed through Win32 (SetWindowPos) instead of the
+        # Qt hint, so toggling the pin never recreates/hides the window and Qt
+        # cannot silently re-enable topmost after the user turns it off.
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
+        self.setWindowTitle("RYZ Dimmer")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.resize(542, 465)
-        self.setMinimumSize(320, 440)
+        self.setMinimumSize(420, 440)
+
+        # Debounced position persistence (registry writes should not happen on
+        # every pixel of a drag).
+        self._save_position_timer = QTimer(self)
+        self._save_position_timer.setSingleShot(True)
+        self._save_position_timer.setInterval(600)
+        self._save_position_timer.timeout.connect(self._save_window_position)
 
         self.init_ui()
         self.monitor_manager.screens_changed.connect(self.reload_monitors)
         self.overlay_manager.sync_overlays()
+
+        # Overlays raise themselves every watchdog tick; this callback then
+        # keeps the dashboard above them so its header controls stay visible.
+        self.overlay_manager.set_raise_callback(self._raise_above_overlays)
+
+        self._restore_window_position()
+        self._restoring_position = False
+
+        # Re-assert topmost after startup apps / Explorer have finished loading.
+        QTimer.singleShot(800, self._reassert_topmost)
+        QTimer.singleShot(2500, self._reassert_topmost)
 
     def init_ui(self):
         # Use custom AntiAliasedOuterFrame for ultra-smooth 20px vector rounded corners
@@ -306,10 +408,10 @@ class MainWindow(QMainWindow):
         outer_layout.setSpacing(0)
 
         # TitleBar Header
-        self.title_bar = TitleBar(self)
+        self.title_bar = TitleBar(self, always_on_top=self._always_on_top)
         self.title_bar.btn_settings.clicked.connect(self.toggle_settings_page)
-        self.title_bar.btn_min.clicked.connect(self.showMinimized)
         self.title_bar.btn_close.clicked.connect(self.close)
+        self.title_bar.topmost_toggled.connect(self.set_always_on_top)
         outer_layout.addWidget(self.title_bar)
 
         # Main Content Area: Animated Stacked Widget (Dashboard vs Settings)
@@ -407,6 +509,127 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(STYLESHEET)
         self.reload_monitors()
 
+    # ------------------------------------------------------------------
+    # Window visibility / always-on-top management
+    # ------------------------------------------------------------------
+    @property
+    def always_on_top(self) -> bool:
+        return self._always_on_top
+
+    def set_always_on_top(self, enabled: bool, persist: bool = True):
+        """Enable/disable always-on-top without recreating the native window."""
+        enabled = bool(enabled)
+        self._always_on_top = enabled
+
+        if persist:
+            self.config_manager.set("always_on_top", enabled)
+
+        self.title_bar.set_always_on_top(enabled)
+
+        if IS_WINDOWS:
+            # Win32 toggle keeps the window mapped, so the header controls never
+            # blink out (setWindowFlags() would hide/recreate the window).
+            set_topmost(self, enabled)
+        else:
+            self.setWindowFlags(
+                (self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+                if enabled
+                else (self.windowFlags() & ~Qt.WindowType.WindowStaysOnTopHint)
+            )
+            self.show()
+
+        if enabled:
+            self._reassert_topmost()
+            self.raise_()
+
+        self.always_on_top_changed.emit(enabled)
+
+    def _reassert_topmost(self):
+        if self._always_on_top and self.isVisible() and not self.isMinimized():
+            set_topmost(self, True)
+
+    def _raise_above_overlays(self):
+        """Called by OverlayManager after it raises the dimming layers."""
+        self._reassert_topmost()
+
+    def show_and_activate(self):
+        """Reliably bring the dashboard to the front (tray click / 2nd launch)."""
+        # NOTE: avoid QWidget.windowState() here - PyQt6 6.10/Qt 6.10 on some
+        # Windows builds crashes when the returned QFlags value is converted.
+        # showNormal() + the native SW_RESTORE in force_foreground() handle the
+        # minimized case reliably.
+        self.showNormal()
+        ensure_window_on_screen(self)
+        self.raise_()
+        self.activateWindow()
+
+        if self._always_on_top:
+            set_topmost(self, True)
+
+        force_foreground(self)
+
+        # Windows sometimes ignores the first foreground request while a
+        # startup app is still initializing - retry briefly.
+        QTimer.singleShot(120, self._post_show_enforce)
+        QTimer.singleShot(500, self._post_show_enforce)
+
+    def enforce_visible(self):
+        """Public hook: keep the window on-screen and above other windows."""
+        self._post_show_enforce()
+
+    def _post_show_enforce(self):
+        if not self.isVisible() or self.isMinimized():
+            return
+        ensure_window_on_screen(self)
+        if self._always_on_top:
+            set_topmost(self, True)
+
+    def _restore_window_position(self):
+        x = self.config_manager.get("window_x")
+        y = self.config_manager.get("window_y")
+        if x is None or y is None:
+            center_on_primary(self)
+        else:
+            try:
+                self.move(int(x), int(y))
+            except (TypeError, ValueError):
+                center_on_primary(self)
+        ensure_window_on_screen(self)
+
+    def _save_window_position(self):
+        # Windows reports (-32000, -32000) for minimized windows - never persist
+        # that as the user's preferred position.
+        if self.isMinimized():
+            return
+        self.config_manager.set("window_x", int(self.x()), save=False)
+        self.config_manager.set("window_y", int(self.y()))
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if not self._restoring_position:
+            self._save_position_timer.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._post_show_enforce)
+        self.overlay_manager.enforce_state()
+
+    def hideEvent(self, event):
+        self._save_position_timer.stop()
+        self._save_window_position()
+        super().hideEvent(event)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.WindowStateChange, QEvent.Type.ActivationChange):
+            if self.isVisible() and not self.isMinimized():
+                if self.isActiveWindow():
+                    self._reassert_topmost()
+                else:
+                    # The overlay watchdog re-asserts our topmost position on
+                    # its next tick; no need to fight it here.
+                    pass
+
     def toggle_settings_page(self):
         self._is_settings_open = not self._is_settings_open
         target_index = 1 if self._is_settings_open else 0
@@ -432,7 +655,7 @@ class MainWindow(QMainWindow):
         max_limit = self.config_manager.get("max_dim_limit", 95)
 
         for m in monitors:
-            dim_val = self.config_manager.get_monitor_dim(m.name)
+            dim_val = self.config_manager.get_monitor_dim(m.name, m.aliases)
             card = MonitorCard(m, dim_val, max_limit, overlay_color)
             card.dim_changed.connect(self._on_card_dim_changed)
             self.cards[m.name] = card
@@ -449,6 +672,11 @@ class MainWindow(QMainWindow):
         self.resize(fit_width, 465)
 
         self.overlay_manager.sync_overlays()
+
+        # After a monitor is plugged/unplugged or the resolution changes, make
+        # sure the dashboard (and its close/minimize controls) stays reachable.
+        if not self._restoring_position:
+            ensure_window_on_screen(self)
 
     def _on_master_slider_changed(self, val: int):
         if self._updating_master_slider:
@@ -481,9 +709,18 @@ class MainWindow(QMainWindow):
             card.set_max_dim_limit(max_limit)
 
     def closeEvent(self, event):
-        if self.config_manager.get("minimize_to_tray", True):
+        self._save_position_timer.stop()
+        self._save_window_position()
+
+        # Never hide into a tray that does not exist (e.g. Explorer still
+        # starting at login) - that would leave the app unreachable.
+        tray_available = QSystemTrayIcon.isSystemTrayAvailable()
+        if self.config_manager.get("minimize_to_tray", True) and tray_available:
             event.ignore()
             self.hide()
         else:
             self.overlay_manager.close_all()
             event.accept()
+            app = QApplication.instance()
+            if app is not None:
+                app.exit(0)

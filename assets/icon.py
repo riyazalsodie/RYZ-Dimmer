@@ -6,7 +6,15 @@ def generate_icons(output_dir=None):
     if output_dir is None:
         output_dir = os.path.dirname(os.path.abspath(__file__))
     os.makedirs(output_dir, exist_ok=True)
-    
+
+    icon_png_path = os.path.join(output_dir, "icon.png")
+    icon_ico_path = os.path.join(output_dir, "icon.ico")
+
+    # The assets are already bundled by PyInstaller - don't spend startup time
+    # regenerating them on every launch.
+    if os.path.exists(icon_png_path) and os.path.exists(icon_ico_path):
+        return icon_png_path, icon_ico_path
+
     # Generate 256x256 high-res app icon
     size = 256
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
@@ -53,9 +61,6 @@ def generate_icons(output_dir=None):
         y2 = center + int((r_outer + 24) * math.sin(angle))
         draw.line([x1, y1, x2, y2], fill=(0, 255, 102, 255), width=6)
         
-    icon_png_path = os.path.join(output_dir, "icon.png")
-    icon_ico_path = os.path.join(output_dir, "icon.ico")
-    
     img.save(icon_png_path, "PNG")
     img.save(icon_ico_path, format="ICO", sizes=[(256, 256), (128, 128), (64, 64), (32, 32), (16, 16)])
     print(f"Generated icons at {icon_png_path} and {icon_ico_path}")

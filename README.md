@@ -12,7 +12,9 @@
 - 🎚️ **Modern Custom Sliders**: Premium custom-painted sliders (`ModernSlider`) with smooth hover and click expansion animations, custom glowing halos, and precise click-to-position behavior.
 - 💡 **Tray Menu Master Slider**: Embeds a slider control directly into the system tray context menu for instant brightness changes without opening the main window, bidirectionally synchronized with the main dashboard.
 - 👻 **Click-Through Windows Overlays**: Uses Win32 extended window styles (`WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW`) so mouse clicks and drag operations pass 100% through the overlay onto underlying applications.
-- 🛡️ **Always-On-Top Reinforcement**: A periodic check ensures overlays remain on top of other windows (like Task Manager, web browsers, and fullscreen games), keeping your eyes protected.
+- 🛡️ **Self-Healing Always-On-Top Reinforcement**: A periodic watchdog re-applies overlay geometry, click-through styles and topmost z-order after display sleep, resolution changes, Explorer restarts or reboots. The dashboard is raised above the dimming layer so its header controls stay visible.
+- 🪟 **Single Instance**: Launching the app again focuses the existing window instead of creating a duplicate that hides behind other apps.
+- 🔁 **Self-Healing Autostart**: The Windows Run entry is rewritten to the current executable on launch, so autostart survives updates, moves and stale `--minimized` arguments.
 - ⚙️ **Comprehensive Settings**:
   - **Auto Startup**: Option to run RYZ Dimmer automatically when Windows starts up.
   - **Minimize to System Tray**: Option to minimize to tray when closing the window.
@@ -47,7 +49,13 @@ To build an optimized, standalone Windows `.exe` executable excluding heavy unus
 
 ```bash
 pip install pyinstaller
-pyinstaller --onefile --noconsole --icon=assets/icon.ico --add-data "assets;assets" --exclude-module numpy --exclude-module matplotlib --exclude-module scipy --exclude-module pandas main.py
+pyinstaller --onefile --noconsole --name "RYZ Dimmer" --icon=assets/icon.ico --add-data "assets;assets" --hidden-import PyQt6.QtSvg --hidden-import PyQt6.QtNetwork --exclude-module numpy --exclude-module matplotlib --exclude-module scipy --exclude-module pandas main.py
+```
+
+Alternatively, use the local `main.spec` build profile:
+
+```bash
+pyinstaller main.spec
 ```
 
 The compiled executable `RYZ Dimmer.exe` will be generated in the `dist/` directory.
@@ -79,8 +87,10 @@ RYZ Dimmer/
 ├── core/
 │   ├── config_manager.py    # Windows Registry configuration persistence
 │   ├── monitor_manager.py   # Multi-monitor discovery and screen events
-│   ├── overlay_manager.py   # Z-order reinforced overlay engine
-│   └── autostart_manager.py # Windows Registry autostart integration
+│   ├── overlay_manager.py   # Self-healing, z-order reinforced overlay engine
+│   ├── autostart_manager.py # Self-healing Windows Registry autostart integration
+│   ├── single_instance.py   # One running instance + "show dashboard" request
+│   └── win32_utils.py       # Topmost / on-screen window helpers
 ├── gui/
 │   ├── main_window.py       # Frameless main window & dashboard view
 │   ├── monitor_card.py      # Individual monitor control card widget
