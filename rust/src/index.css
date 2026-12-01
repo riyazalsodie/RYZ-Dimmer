@@ -1,0 +1,158 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@font-face {
+  font-family: "Nasalization";
+  src: url("/fonts/Nasalization.ttf") format("truetype");
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
+
+.font-nasalization {
+  font-family: "Nasalization", "Segoe UI", sans-serif;
+  letter-spacing: 0.08em;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+@layer base {
+  :root {
+    --background: 0 0% 0%;
+    --foreground: 150 20% 98%;
+    --card: 150 10% 3%;
+    --card-foreground: 150 20% 98%;
+    --popover: 150 10% 3%;
+    --popover-foreground: 150 20% 98%;
+    --primary: 150 100% 50%;
+    --primary-foreground: 150 100% 5%;
+    --secondary: 150 10% 8%;
+    --secondary-foreground: 150 20% 98%;
+    --muted: 150 10% 7%;
+    --muted-foreground: 150 10% 50%;
+    --accent: 150 20% 10%;
+    --accent-foreground: 150 20% 98%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 150 20% 10%;
+    --input: 150 20% 10%;
+    --ring: 150 100% 50%;
+    --radius: 0.75rem;
+  }
+}
+
+html,
+body,
+#root {
+  background: transparent !important;
+  background-color: transparent !important;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, sans-serif;
+  color: #f3f4f6;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Pitch-black dashboard surface with a faint cyber-green aurora. */
+.app-surface {
+  background:
+    radial-gradient(1100px 380px at 88% -12%, rgba(0, 255, 102, 0.07), transparent 62%),
+    radial-gradient(700px 300px at -5% 108%, rgba(0, 255, 102, 0.045), transparent 60%),
+    #000000;
+}
+
+/* Slim cyber-green scrollbar */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 255, 102, 0.2);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 255, 102, 0.4);
+}
+
+.glass-panel {
+  background: rgba(5, 8, 6, 0.85);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(0, 255, 102, 0.1);
+}
+
+.brand-glow {
+  box-shadow: 0 0 25px -4px rgba(0, 255, 102, 0.3);
+}
+
+.text-shimmer {
+  background-image: linear-gradient(
+    110deg,
+    #00ff66 0%,
+    #00ff66 42%,
+    #ffffff 50%,
+    #00ff66 58%,
+    #00ff66 100%
+  );
+  background-size: 250% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: shimmer 4s linear infinite;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 160% 0;
+  }
+  100% {
+    background-position: -60% 0;
+  }
+}
+
+@keyframes soft-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.08);
+  }
+}
+
+.animate-soft-pulse {
+  animation: soft-pulse 2.8s ease-in-out infinite;
+}
+
+/* Page transition used when navigating between Displays and Settings. */
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-page-in {
+  animation: page-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.focus-ring:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.9), 0 0 0 3px rgba(0, 255, 102, 0.45);
+}

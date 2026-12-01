@@ -1,5 +1,10 @@
 # RYZ Dimmer - Multi-Monitor Desktop Screen Dimmer
 
+> **Rust rewrite available:** a full **Tauri 2 + React** port now lives in
+> [`rust/`](rust/README.md). It keeps every feature below while dropping Python
+> and Qt for native Win32 layered overlays. Build it with
+> `cd rust && npm install && npm run tauri build`.
+
 **RYZ Dimmer** is a modern, high-performance Windows application designed to dim screens across all connected monitors using frameless click-through black overlays. Styled with a custom **OLED Pitch Black & Cyber Green** theme, rounded border corners, dynamic multi-monitor detection, and system tray minimization.
 
 ![OLED Theme](assets/icon.png)
