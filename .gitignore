@@ -1,20 +1,15 @@
-# Byte-compiled / optimized / DLL files
-**/__pycache__/
-*.py[cod]
-*$py.class
-
-# PyInstaller build artifacts
-build/
+# Dependencies / build output
+node_modules/
 dist/
-*.spec
+src-tauri/target/
+src-tauri/gen/
+tsconfig.tsbuildinfo
 
-# Virtual environments
-venv/
-.venv/
-env/
-ENV/
+# Local configuration / logs
+config.json
+*.log
 
-# IDE / Editor configurations
+# IDE / editor
 .idea/
 .vscode/
 *.suo
@@ -26,7 +21,3 @@ ENV/
 # OS metadata
 .DS_Store
 Thumbs.db
-
-# Project local configuration/databases
-config.json
-.system_generated/

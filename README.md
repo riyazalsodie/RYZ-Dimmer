@@ -1,115 +1,139 @@
-# RYZ Dimmer - Multi-Monitor Desktop Screen Dimmer
+# RYZ Dimmer — Multi-Monitor Screen Dimmer
 
-> **Rust rewrite available:** a full **Tauri 2 + React** port now lives in
-> [`rust/`](rust/README.md). It keeps every feature below while dropping Python
-> and Qt for native Win32 layered overlays. Build it with
-> `cd rust && npm install && npm run tauri build`.
+A Windows desktop dimmer that drops a frameless, click-through, always-on-top
+layer over every connected display. Built in **Rust + Tauri 2** with a React
+dashboard styled in the RYZ **OLED Pitch Black & Cyber Green** theme.
 
-**RYZ Dimmer** is a modern, high-performance Windows application designed to dim screens across all connected monitors using frameless click-through black overlays. Styled with a custom **OLED Pitch Black & Cyber Green** theme, rounded border corners, dynamic multi-monitor detection, and system tray minimization.
-
-![OLED Theme](assets/icon.png)
-
----
+> This is the Rust/Tauri 2 rewrite that replaced the original Python + PyQt6
+> build. The Python version remains available in git history.
 
 ## Features
 
-- 🖥️ **Multi-Monitor Display Detection**: Automatically enumerates all connected monitors, screen resolutions, geometries, refresh rates, and primary display status.
-- 🎚️ **Modern Custom Sliders**: Premium custom-painted sliders (`ModernSlider`) with smooth hover and click expansion animations, custom glowing halos, and precise click-to-position behavior.
-- 💡 **Tray Menu Master Slider**: Embeds a slider control directly into the system tray context menu for instant brightness changes without opening the main window, bidirectionally synchronized with the main dashboard.
-- 👻 **Click-Through Windows Overlays**: Uses Win32 extended window styles (`WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW`) so mouse clicks and drag operations pass 100% through the overlay onto underlying applications.
-- 🛡️ **Self-Healing Always-On-Top Reinforcement**: A periodic watchdog re-applies overlay geometry, click-through styles and topmost z-order after display sleep, resolution changes, Explorer restarts or reboots. The dashboard is raised above the dimming layer so its header controls stay visible.
-- 🪟 **Single Instance**: Launching the app again focuses the existing window instead of creating a duplicate that hides behind other apps.
-- 🔁 **Self-Healing Autostart**: The Windows Run entry is rewritten to the current executable on launch, so autostart survives updates, moves and stale `--minimized` arguments.
-- ⚙️ **Comprehensive Settings**:
-  - **Auto Startup**: Option to run RYZ Dimmer automatically when Windows starts up.
-  - **Minimize to System Tray**: Option to minimize to tray when closing the window.
-  - **Start Minimized**: Option to launch directly into the system tray on boot.
-  - **Custom Overlay Tint**: Choose between OLED Pitch Black (`#000000`), Warm Amber Eye-Care (`#1C1000`), Soft Night Red (`#1C0505`), or Deep Blue (`#000B1C`).
-  - **Safety Max Dim Cap**: Prevents total dark screen lock by capping dimming (default 90%).
-- 🎨 **OLED Cyber Aesthetic**: Futuristic **Nasalization** font, pitch-black background (`#000000`), vibrant neon cyber green accents (`#00FF66`), rounded corners (`16px`), glassmorphism cards, and a green-and-white shimmer animated credits section.
+- **Multi-monitor discovery** — EDID model names (`MSI MP223`, not "Generic PnP
+  Monitor"), resolution, refresh rate, position and primary flag.
+- **Per-display dimming** — individual sliders, quick presets, and a one-line
+  master control. The master reflects the average when displays differ.
+- **Live previews** — each card shows a real thumbnail of that monitor, refreshed
+  every 4 seconds. Dim layers exclude themselves from capture, so previews are
+  never double-darkened.
+- **Click-through overlays** — native `WS_EX_LAYERED | TRANSPARENT | TOOLWINDOW |
+  NOACTIVATE | TOPMOST` windows. Mouse input passes 100% through to whatever is
+  underneath.
+- **Self-healing** — a 1.2 s watchdog re-applies geometry, extended styles, alpha
+  and z-order after display sleep, resolution changes, Explorer restarts or a
+  reboot.
+- **Tray menu** — open, minimize, dim-all presets (0/25/50/75/max),
+  always-on-top toggle and exit.
+- **Single instance** — a second launch raises the running dashboard via a named
+  kernel event instead of creating a duplicate tray.
+- **Self-healing autostart** — the Run-key entry is rewritten to the current
+  executable on launch, so updates and moves cannot leave a dead command.
+- **Safety cap** — dimming is capped (50–95%, default 95%) so a screen can never
+  become fully black.
+- **Four overlay tints** — OLED black, warm amber, night red, deep blue.
+- **Compact dashboard** — the original 542×465 footprint, auto-growing up to
+  1100 px for more monitor cards. Minimize-to-tray, start-minimized, and an
+  always-on-top pin.
 
----
+## Stack
 
-## Installation & Running
+| Layer | Technology |
+| --- | --- |
+| Shell | [Tauri 2](https://tauri.app) (Rust) |
+| UI | React 18 + TypeScript + Vite |
+| Styling | Tailwind CSS 3 with shadcn-style primitives (Radix UI, CVA, `cn`) |
+| Icons | Lucide |
+| Dimming | Native Win32 layered windows via `windows-sys` |
+| Capture | GDI `StretchBlt` → PNG data URLs |
+| Settings | `HKCU\Software\RYZDimmer` |
+| Autostart | `HKCU\...\CurrentVersion\Run\RYZDimmer` |
 
-### Requirements
-- Python 3.10+
-- Windows 10 / Windows 11
+## Why native overlays instead of webview windows
 
-### Setup
-```bash
-pip install -r requirements.txt
+Each monitor gets a real layered popup window owned by a dedicated thread with
+its own message pump. That means:
+
+- zero webview processes per display (tiny CPU/RAM footprint for the overlays),
+- true click-through — the mouse never hits the dim layer,
+- no taskbar or Alt+Tab entry,
+- a watchdog that restores the layer after display sleep, resolution changes,
+  Explorer restarts or a reboot,
+- instant updates via a thread message when a slider moves.
+
+The dashboard is the only webview; it is raised above the dim layers on every
+watchdog tick when **Always on Top** is enabled. Monitor thumbnails use GDI
+capture, and the overlays set `WDA_EXCLUDEFROMCAPTURE` so previews show the
+untouched desktop rather than a double-dimmed one.
+
+## Run
+
+Requires Rust (MSVC toolchain), Node 18+ and the WebView2 runtime (preinstalled
+on Windows 10 2004+ and Windows 11).
+
+```powershell
+npm install
+npm run tauri dev
 ```
 
-### Launch
-```bash
-python main.py
+## Build
+
+```powershell
+npm run tauri build
 ```
 
----
+Outputs:
 
-## Packaging into Standalone `.exe` (PyInstaller)
+- `src-tauri/target/release/ryz-dimmer.exe`
+- `src-tauri/target/release/bundle/nsis/RYZ Dimmer_1.1.0_x64-setup.exe`
 
-To build an optimized, standalone Windows `.exe` executable excluding heavy unused modules (like `numpy`, `matplotlib`, `scipy`, etc. to keep the final size around 46 MB):
+The NSIS installer is per-user (`installMode: currentUser`) and needs no admin
+rights.
 
-```bash
-pip install pyinstaller
-pyinstaller --onefile --noconsole --name "RYZ Dimmer" --icon=assets/icon.ico --add-data "assets;assets" --hidden-import PyQt6.QtSvg --hidden-import PyQt6.QtNetwork --exclude-module numpy --exclude-module matplotlib --exclude-module scipy --exclude-module pandas main.py
-```
-
-Alternatively, use the local `main.spec` build profile:
-
-```bash
-pyinstaller main.spec
-```
-
-The compiled executable `RYZ Dimmer.exe` will be generated in the `dist/` directory.
-
----
-
-## Generating Windows Installer (Inno Setup)
-
-An Inno Setup script `installer.iss` is included in the project root to generate a professional setup wizard:
-
-1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php).
-2. Run the compiler command:
-   ```bash
-   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
-   ```
-3. The setup installer `RYZ_Dimmer_Setup.exe` will be generated in the `dist/` directory.
-
----
-
-## Project Structure
+## Layout
 
 ```
-RYZ Dimmer/
-├── main.py                  # Application entry point
-├── requirements.txt          # Dependencies
-├── README.md                # Project documentation
-├── LICENSE                  # MIT License
-├── installer.iss            # Inno Setup Installer configuration
-├── core/
-│   ├── config_manager.py    # Windows Registry configuration persistence
-│   ├── monitor_manager.py   # Multi-monitor discovery and screen events
-│   ├── overlay_manager.py   # Self-healing, z-order reinforced overlay engine
-│   ├── autostart_manager.py # Self-healing Windows Registry autostart integration
-│   ├── single_instance.py   # One running instance + "show dashboard" request
-│   └── win32_utils.py       # Topmost / on-screen window helpers
-├── gui/
-│   ├── main_window.py       # Frameless main window & dashboard view
-│   ├── monitor_card.py      # Individual monitor control card widget
-│   ├── settings_view.py     # Application settings page & custom label
-│   ├── slider.py            # Premium animated slider implementation
-│   └── tray_manager.py      # System tray icon and custom slider action
-├── styles/
-│   └── theme.py             # OLED Black & Cyber Green QSS stylesheet
-└── assets/
-    └── icon.py              # App & Tray icon generator
+.
+├── index.html
+├── package.json
+├── vite.config.ts
+├── tailwind.config.js
+├── public/                      # logo + Nasalization font
+├── src/
+│   ├── App.tsx                  # snapshot state + command wiring
+│   ├── components/
+│   │   ├── TitleBar.tsx         # brand, pin, settings gear, min/close
+│   │   ├── DisplaysView.tsx     # horizontal card strip + master bar
+│   │   ├── MonitorCard.tsx      # live preview, slider, presets
+│   │   ├── SettingsScreen.tsx   # startup, tray, cap, tints
+│   │   ├── NeonSlider.tsx       # custom glowing slider
+│   │   ├── Credits.tsx
+│   │   └── ui/                  # button, switch, tooltip, badge
+│   ├── index.css
+│   └── types.ts
+└── src-tauri/
+    ├── tauri.conf.json
+    ├── capabilities/default.json
+    └── src/
+        ├── lib.rs               # app wiring, tray, snapshot, workers
+        ├── commands.rs          # invoke surface
+        ├── config.rs            # registry config (+ legacy JSON import)
+        ├── monitors.rs          # EnumDisplayMonitors + EDID names
+        ├── overlay.rs           # native click-through dim layers
+        ├── capture.rs           # live monitor thumbnails
+        ├── autostart.rs         # Run-key integration
+        └── single_instance.rs   # named mutex + show event
 ```
 
----
+## Configuration & migration
 
-## License
+Settings live in `HKCU\Software\RYZDimmer` using the same value names as the
+original app, so existing dim levels, caps and tints carry over. On first launch
+a legacy `config.json` is imported and removed. Per-monitor levels are keyed by
+`\\.\DISPLAYn` with EDID/name aliases, so they survive Windows renaming a panel
+between boots.
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+## Notes
+
+- Windows-only (Win32 overlays and registry integration).
+- The NSIS installer bootstraps the WebView2 runtime if it is missing.
+- All captures and settings stay on the local machine.
