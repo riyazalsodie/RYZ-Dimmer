@@ -22,8 +22,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWL_EXSTYLE, HWND_TOPMOST,
     LWA_ALPHA, MSG, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, WNDCLASSW, WM_APP, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOSIZE, SWP_NOZORDER, WNDCLASSW, WM_APP, WM_ERASEBKGND, WM_PAINT, WM_TIMER,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::monitors::MonitorInfo;
@@ -61,6 +61,7 @@ pub struct OverlayShared {
     thread_id: AtomicU32,
     dashboard: AtomicIsize,
     raise_dashboard: AtomicBool,
+    raise_paused: AtomicBool,
 }
 
 impl OverlayShared {
@@ -70,6 +71,7 @@ impl OverlayShared {
             thread_id: AtomicU32::new(0),
             dashboard: AtomicIsize::new(0),
             raise_dashboard: AtomicBool::new(true),
+            raise_paused: AtomicBool::new(false),
         }
     }
 
@@ -87,6 +89,13 @@ impl OverlayShared {
 
     pub fn set_raise_dashboard(&self, enabled: bool) {
         self.raise_dashboard.store(enabled, Ordering::SeqCst);
+        self.notify();
+    }
+
+    /// Stop re-raising overlays/dashboard while a tray menu or popup is open,
+    /// so the popup cannot be pushed behind the dim layers.
+    pub fn set_raise_paused(&self, paused: bool) {
+        self.raise_paused.store(paused, Ordering::SeqCst);
         self.notify();
     }
 
@@ -226,6 +235,13 @@ unsafe fn apply(
     }
 
     let limit = desired.max_limit.clamp(1, 100);
+    let paused = shared.raise_paused.load(Ordering::SeqCst);
+    let insert_after = if paused {
+        std::ptr::null_mut()
+    } else {
+        HWND_TOPMOST
+    };
+    let zorder = if paused { SWP_NOZORDER } else { 0 };
 
     for monitor in &monitors {
         let dim = desired.dims.get(&monitor.name).copied().unwrap_or(0);
@@ -269,23 +285,23 @@ unsafe fn apply(
             );
             SetWindowPos(
                 window.hwnd,
-                HWND_TOPMOST,
+                insert_after,
                 0,
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | zorder,
             );
         }
 
         SetWindowPos(
             window.hwnd,
-            HWND_TOPMOST,
+            insert_after,
             monitor.x,
             monitor.y,
             monitor.width.max(1),
             monitor.height.max(1),
-            SWP_NOACTIVATE,
+            SWP_NOACTIVATE | zorder,
         );
         SetLayeredWindowAttributes(window.hwnd, 0, alpha, LWA_ALPHA);
         SetWindowDisplayAffinity(window.hwnd, WDA_EXCLUDEFROMCAPTURE);
@@ -293,6 +309,10 @@ unsafe fn apply(
             window.hwnd,
             if alpha > 0 { SW_SHOWNOACTIVATE } else { SW_HIDE },
         );
+    }
+
+    if paused {
+        return;
     }
 
     // Keep the dashboard above the dim layer so its header controls remain usable.

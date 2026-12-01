@@ -17,11 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewWindow, Window, WindowEvent,
-    Wry,
 };
 
 use config::Config;
@@ -33,10 +31,6 @@ pub struct AppState {
     pub monitors: Mutex<Vec<MonitorInfo>>,
     pub overlay: Arc<OverlayShared>,
     pub dirty: AtomicBool,
-}
-
-struct TrayHandles {
-    topmost: CheckMenuItem<Wry>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -81,6 +75,10 @@ pub fn run() {
             commands::set_autostart,
             commands::minimize_window,
             commands::hide_window,
+            commands::show_dashboard,
+            commands::show_tray_menu,
+            commands::hide_tray_menu,
+            commands::set_all_dims_broadcast,
             commands::close_window,
             commands::quit_app,
             commands::open_url,
@@ -130,30 +128,48 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            WindowEvent::Moved(position) => {
-                let state = window.state::<AppState>().inner();
-                if let Ok(mut cfg) = state.config.lock() {
-                    // Do not persist the (-32000, -32000) Windows reports while
-                    // the window is minimized.
-                    if position.x > -30_000 && position.y > -30_000 {
-                        cfg.window_x = Some(position.x);
-                        cfg.window_y = Some(position.y);
+        .on_window_event(|window, event| {
+            if window.label() == "tray-menu" {
+                match event {
+                    WindowEvent::Focused(false) => hide_tray_menu(window.app_handle()),
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        hide_tray_menu(window.app_handle());
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            match event {
+                WindowEvent::Moved(position) => {
+                    let state = window.state::<AppState>().inner();
+                    if let Ok(mut cfg) = state.config.lock() {
+                        // Do not persist the (-32000, -32000) Windows reports
+                        // while the window is minimized.
+                        if position.x > -30_000 && position.y > -30_000 {
+                            cfg.window_x = Some(position.x);
+                            cfg.window_y = Some(position.y);
+                        }
+                    }
+                    state.dirty.store(true, Ordering::Relaxed);
+                }
+                WindowEvent::CloseRequested { api, .. } => {
+                    save_position(window);
+                    if config_of(window.app_handle()).minimize_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        // The hidden tray-menu window would otherwise keep the
+                        // process alive after the dashboard is closed.
+                        window.app_handle().exit(0);
                     }
                 }
-                state.dirty.store(true, Ordering::Relaxed);
-            }
-            WindowEvent::CloseRequested { api, .. } => {
-                if config_of(window.app_handle()).minimize_to_tray {
-                    api.prevent_close();
-                    let _ = window.hide();
+                WindowEvent::Destroyed => {
+                    save_now(window.app_handle());
                 }
-                save_position(window);
+                _ => {}
             }
-            WindowEvent::Destroyed => {
-                save_now(window.app_handle());
-            }
-            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("failed to build RYZ Dimmer");
@@ -382,7 +398,6 @@ pub fn set_always_on_top(app: &AppHandle, enabled: bool) {
         .overlay
         .set_raise_dashboard(enabled);
 
-    sync_tray_check(app, enabled);
     broadcast(app);
 }
 
@@ -404,6 +419,7 @@ pub fn set_autostart(app: &AppHandle, enabled: bool) -> bool {
 // ---------------------------------------------------------------------------
 
 pub fn show_dashboard(app: &AppHandle) {
+    hide_tray_menu(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -676,52 +692,6 @@ fn refresh_monitors_inner(app: &AppHandle, current: Vec<MonitorInfo>) {
 // ---------------------------------------------------------------------------
 
 fn build_tray(app: &mut tauri::App) -> tauri::Result<()> {
-    let cfg = config_of(app.handle());
-
-    let title = MenuItem::with_id(app, "title", "⚡ RYZ DIMMER", false, None::<&str>)?;
-    let separator_one = PredefinedMenuItem::separator(app)?;
-    let open = MenuItem::with_id(app, "open", "🎛  Open Dashboard", true, None::<&str>)?;
-    let minimize = MenuItem::with_id(app, "minimize", "🗕  Minimize to Tray", true, None::<&str>)?;
-    let separator_two = PredefinedMenuItem::separator(app)?;
-
-    let presets = Submenu::with_id(app, "presets", "💡  Dim All Displays", true)?;
-    let off = MenuItem::with_id(app, "dim_0", "Off  ·  0%", true, None::<&str>)?;
-    let quarter = MenuItem::with_id(app, "dim_25", "25%", true, None::<&str>)?;
-    let half = MenuItem::with_id(app, "dim_50", "50%", true, None::<&str>)?;
-    let three_quarter = MenuItem::with_id(app, "dim_75", "75%", true, None::<&str>)?;
-    let maximum = MenuItem::with_id(app, "dim_max", "Maximum (safety cap)", true, None::<&str>)?;
-    presets.append_items(&[&off, &quarter, &half, &three_quarter, &maximum])?;
-
-    let topmost = CheckMenuItem::with_id(
-        app,
-        "topmost",
-        "📌  Always on Top",
-        true,
-        cfg.always_on_top,
-        None::<&str>,
-    )?;
-    let separator_three = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "✕  Exit RYZ Dimmer", true, None::<&str>)?;
-
-    app.manage(TrayHandles {
-        topmost: topmost.clone(),
-    });
-
-    let menu = Menu::with_items(
-        app,
-        &[
-            &title,
-            &separator_one,
-            &open,
-            &minimize,
-            &separator_two,
-            &presets,
-            &topmost,
-            &separator_three,
-            &quit,
-        ],
-    )?;
-
     let icon = app
         .default_window_icon()
         .cloned()
@@ -730,43 +700,33 @@ fn build_tray(app: &mut tauri::App) -> tauri::Result<()> {
     TrayIconBuilder::with_id("main")
         .icon(icon)
         .tooltip("RYZ Dimmer — Screen Dimmer Control")
-        .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| {
-            match event.id.as_ref() {
-            "open" => show_dashboard(app),
-            "minimize" => hide_dashboard(app),
-            "dim_0" => set_all_dims(app, 0, true),
-            "dim_25" => set_all_dims(app, 25, true),
-            "dim_50" => set_all_dims(app, 50, true),
-            "dim_75" => set_all_dims(app, 75, true),
-            "dim_max" => {
-                let max = config_of(app).max_dim_limit;
-                set_all_dims(app, max, true);
-            }
-            "topmost" => set_always_on_top(app, !config_of(app).always_on_top),
-            "quit" => quit_app(app),
-            _ => {}
-            }
-        })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                let app = tray.app_handle();
-                if let Some(window) = app.get_webview_window("main") {
-                    let visible = window.is_visible().unwrap_or(false);
-                    let minimized = window.is_minimized().unwrap_or(false);
-                    if visible && !minimized {
-                        let _ = window.hide();
-                        save_now(app);
-                    } else {
-                        show_dashboard(app);
+            let app = tray.app_handle();
+            match event {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => {
+                    hide_tray_menu(app);
+                    if let Some(window) = app.get_webview_window("main") {
+                        let visible = window.is_visible().unwrap_or(false);
+                        let minimized = window.is_minimized().unwrap_or(false);
+                        if visible && !minimized {
+                            let _ = window.hide();
+                            save_now(app);
+                        } else {
+                            show_dashboard(app);
+                        }
                     }
                 }
+                TrayIconEvent::Click {
+                    button: MouseButton::Right,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => show_tray_menu(app),
+                _ => {}
             }
         })
         .build(app)?;
@@ -774,10 +734,79 @@ fn build_tray(app: &mut tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn sync_tray_check(app: &AppHandle, enabled: bool) {
-    if let Some(handles) = app.try_state::<TrayHandles>() {
-        let _ = handles.topmost.set_checked(enabled);
+/// Open the custom tray menu above the notification area, clamped to the
+/// monitor's work area. Right-clicking the tray icon while it is open closes it.
+pub fn show_tray_menu(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("tray-menu") else {
+        return;
+    };
+
+    if window.is_visible().unwrap_or(false) {
+        hide_tray_menu(app);
+        return;
     }
+
+    let (width, height) = window
+        .outer_size()
+        .map(|size| (size.width as i32, size.height as i32))
+        .unwrap_or((260, 230));
+    let (cursor_x, cursor_y) = cursor_position();
+    let monitor_list = monitors::enumerate();
+    let target = monitor_list
+        .iter()
+        .find(|monitor| {
+            cursor_x >= monitor.x
+                && cursor_x < monitor.x + monitor.width
+                && cursor_y >= monitor.y
+                && cursor_y < monitor.y + monitor.height
+        })
+        .or_else(|| monitor_list.iter().find(|monitor| monitor.is_primary))
+        .or_else(|| monitor_list.first());
+
+    // Open above-left of the cursor, like a system tray menu.
+    let mut x = cursor_x - width + 12;
+    let mut y = cursor_y - height - 10;
+
+    if let Some(monitor) = target {
+        if y < monitor.work_y {
+            y = cursor_y + 10;
+        }
+        let max_x = (monitor.work_x + monitor.work_width - width).max(monitor.work_x);
+        let max_y = (monitor.work_y + monitor.work_height - height).max(monitor.work_y);
+        x = x.clamp(monitor.work_x, max_x);
+        y = y.clamp(monitor.work_y, max_y);
+    }
+
+    // Keep the dim layer from re-raising itself above the menu.
+    app.state::<AppState>().overlay.set_raise_paused(true);
+
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+    let _ = window.show();
+    let _ = window.set_focus();
+    if let Ok(raw) = window.hwnd() {
+        force_foreground(raw.0 as isize);
+    }
+
+    // Refresh the menu's slider and check state from the current config.
+    broadcast(app);
+}
+
+pub fn hide_tray_menu(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("tray-menu") {
+        let _ = window.hide();
+    }
+    app.state::<AppState>().overlay.set_raise_paused(false);
+}
+
+fn cursor_position() -> (i32, i32) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut point = POINT { x: 0, y: 0 };
+    unsafe {
+        GetCursorPos(&mut point);
+    }
+    (point.x, point.y)
 }
 
 fn wide(value: &str) -> Vec<u16> {

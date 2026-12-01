@@ -22,8 +22,11 @@ dashboard styled in the RYZ **OLED Pitch Black & Cyber Green** theme.
 - **Self-healing** — a 1.2 s watchdog re-applies geometry, extended styles, alpha
   and z-order after display sleep, resolution changes, Explorer restarts or a
   reboot.
-- **Tray menu** — open, minimize, dim-all presets (0/25/50/75/max),
-  always-on-top toggle and exit.
+- **Tray menu** — a custom pitch-black menu matching the original Qt build:
+  open, minimize, always-on-top, a live dim slider embedded in the menu, and
+  exit. Native Win32 menus cannot host sliders, so this is a small frameless
+  Tauri popup positioned above the notification area; the overlay watchdog
+  pauses its z-order raises while the menu is open.
 - **Single instance** — a second launch raises the running dashboard via a named
   kernel event instead of creating a duplicate tray.
 - **Self-healing autostart** — the Run-key entry is rewritten to the current
@@ -105,6 +108,7 @@ rights.
 │   │   ├── DisplaysView.tsx     # horizontal card strip + master bar
 │   │   ├── MonitorCard.tsx      # live preview, slider, presets
 │   │   ├── SettingsScreen.tsx   # startup, tray, cap, tints
+│   │   ├── TrayMenu.tsx         # custom tray menu with live dim slider
 │   │   ├── NeonSlider.tsx       # custom glowing slider
 │   │   ├── Credits.tsx
 │   │   └── ui/                  # button, switch, tooltip, badge

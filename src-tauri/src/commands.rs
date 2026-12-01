@@ -62,6 +62,28 @@ pub fn hide_window(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
+pub fn show_dashboard(app: tauri::AppHandle) {
+    crate::show_dashboard(&app);
+}
+
+#[tauri::command]
+pub fn show_tray_menu(app: tauri::AppHandle) {
+    crate::show_tray_menu(&app);
+}
+
+#[tauri::command]
+pub fn hide_tray_menu(app: tauri::AppHandle) {
+    crate::hide_tray_menu(&app);
+}
+
+/// Same as `set_all_dims`, but notifies every window. Used by the tray menu so
+/// its slider and the dashboard stay in sync.
+#[tauri::command]
+pub fn set_all_dims_broadcast(app: tauri::AppHandle, level: i32) {
+    crate::set_all_dims(&app, level, true);
+}
+
+#[tauri::command]
 pub fn close_window(app: tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.close();

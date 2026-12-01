@@ -25,6 +25,22 @@
         "shadow": false,
         "center": true,
         "visible": false
+      },
+      {
+        "label": "tray-menu",
+        "title": "RYZ Dimmer Menu",
+        "width": 260,
+        "height": 230,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "center": false,
+        "focus": true,
+        "visible": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "url": "index.html"
       }
     ],
     "security": {
