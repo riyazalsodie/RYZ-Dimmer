@@ -1,12 +1,43 @@
-# RYZ Dimmer — Multi-Monitor Screen Dimmer
+# RYZ Dimmer — Multi-Monitor Screen Dimmer for Windows
 
-A Windows desktop dimmer that drops a frameless, click-through, always-on-top
-layer over every connected display. Built in **pure Rust + [GPUI](https://gpui.rs)**
-(Direct3D 11) styled in the RYZ **OLED Pitch Black & Cyber Green** theme.
+[![Latest Release](https://img.shields.io/github/v/release/riyazalsodie/RYZ-Dimmer?style=flat-square&color=00ff66&labelColor=0a0d12)](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/riyazalsodie/RYZ-Dimmer/total?style=flat-square&color=00ff66&labelColor=0a0d12)](https://github.com/riyazalsodie/RYZ-Dimmer/releases)
+[![Release Build](https://img.shields.io/github/actions/workflow/status/riyazalsodie/RYZ-Dimmer/release.yml?style=flat-square&label=build&labelColor=0a0d12)](https://github.com/riyazalsodie/RYZ-Dimmer/actions/workflows/release.yml)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-1e2530?style=flat-square&labelColor=0a0d12)](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest)
+[![Built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-00ff66?style=flat-square&labelColor=0a0d12)](https://gpui.rs)
+[![License: MIT](https://img.shields.io/badge/license-MIT-1e2530?style=flat-square&labelColor=0a0d12)](LICENSE)
+
+A lightweight **Windows multi-monitor screen dimmer** that lets you dim monitors
+**below minimum hardware brightness** using frameless, click-through,
+always-on-top OLED pitch-black overlays. Built in **pure Rust +
+[GPUI](https://gpui.rs)** (Direct3D 11) with no Python, Electron, or WebView2
+runtime—shipping as a **1.97 MiB installer** and **5.37 MiB portable `.exe`**.
 
 > This is the pure Rust / GPUI rewrite that replaced the earlier Tauri 2 + React
 > build (and the original Python + PyQt6 build before it). Previous versions
 > remain available in git history.
+
+## Download & Install
+
+Grab the latest Windows 10 / 11 (64-bit) build from the
+**[Releases page](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest)**:
+
+| Package | Size | Best for |
+| --- | --- | --- |
+| [`RYZ_Dimmer_1.1.0_x64-setup.exe`](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest/download/RYZ_Dimmer_1.1.0_x64-setup.exe) | 1.97 MiB | Recommended per-user installer (no admin rights needed) |
+| [`ryz-dimmer.exe`](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest/download/ryz-dimmer.exe) | 5.37 MiB | Portable standalone executable |
+
+## Why RYZ Dimmer?
+
+- **Works on every display** — dims laptop screens, external monitors, TVs, and
+  displays without DDC/CI hardware brightness support.
+- **Goes below 0% brightness** — ideal for late-night work, dark rooms, and OLED
+  eye comfort where Windows' built-in slider stops too bright.
+- **Independent per-monitor control** — dim a secondary monitor more than your
+  primary display, or adjust all screens together with the master slider.
+- **Tiny native footprint** — ~10× smaller than v1.0.1's PyQt6 build (47.8 MiB)
+  with no browser engine; closing to tray destroys the dashboard GPU window
+  while native Win32 overlays keep running.
 
 ## Features
 
