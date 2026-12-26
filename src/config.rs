@@ -22,6 +22,7 @@ pub struct Config {
     pub minimize_to_tray: bool,
     pub start_minimized: bool,
     pub always_on_top: bool,
+    pub compact_mode: bool,
     pub window_x: Option<i32>,
     pub window_y: Option<i32>,
     pub max_dim_limit: i32,
@@ -37,6 +38,7 @@ impl Default for Config {
             minimize_to_tray: true,
             start_minimized: false,
             always_on_top: true,
+            compact_mode: false,
             window_x: None,
             window_y: None,
             max_dim_limit: 95,
@@ -81,6 +83,7 @@ impl Config {
                 ("minimize_to_tray", &mut cfg.minimize_to_tray),
                 ("start_minimized", &mut cfg.start_minimized),
                 ("always_on_top", &mut cfg.always_on_top),
+                ("compact_mode", &mut cfg.compact_mode),
             ] {
                 if let Ok(v) = key.get_value::<u32, _>(name) {
                     *target = v != 0;
@@ -133,6 +136,7 @@ impl Config {
             key.set_value("minimize_to_tray", &u32::from(self.minimize_to_tray))?;
             key.set_value("start_minimized", &u32::from(self.start_minimized))?;
             key.set_value("always_on_top", &u32::from(self.always_on_top))?;
+            key.set_value("compact_mode", &u32::from(self.compact_mode))?;
             key.set_value("overlay_color", &self.overlay_color)?;
 
             for (name, value) in [("window_x", self.window_x), ("window_y", self.window_y)] {
@@ -177,6 +181,7 @@ impl Config {
             "minimize_to_tray" => self.minimize_to_tray = value,
             "start_minimized" => self.start_minimized = value,
             "always_on_top" => self.always_on_top = value,
+            "compact_mode" => self.compact_mode = value,
             _ => return false,
         }
         true

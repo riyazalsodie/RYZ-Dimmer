@@ -23,7 +23,7 @@ use crate::ui::motion::{
 };
 use crate::ui::slider::NeonSlider;
 use crate::ui::switch::render_switch;
-use crate::ui::theme::{self, TINTS, WINDOW_HEIGHT, width_for_monitors};
+use crate::ui::theme::{self, TINTS, window_size_for};
 use crate::win32_window;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,7 @@ pub struct DashboardView {
     master_slider: Entity<NeonSlider>,
     cap_slider: Entity<NeonSlider>,
     last_width: f32,
+    last_height: f32,
     _preview_task: Task<()>,
     _bounds_subscription: Subscription,
 }
@@ -91,7 +92,8 @@ impl DashboardView {
             );
         }
 
-        let last_width = width_for_monitors(snapshot.monitors.len());
+        let (last_width, last_height) =
+            window_size_for(snapshot.config.compact_mode, snapshot.monitors.len());
 
         // Save outer position when the user drags the window.
         let bounds_controller = Arc::clone(&controller);
@@ -144,6 +146,7 @@ impl DashboardView {
             master_slider,
             cap_slider,
             last_width,
+            last_height,
             _preview_task: preview_task,
             _bounds_subscription: bounds_subscription,
         }
@@ -220,7 +223,7 @@ impl DashboardView {
 
         loop {
             let result = this.update(cx, |view, _cx| {
-                if view.view == ViewMode::Displays {
+                if view.view == ViewMode::Displays && !view.snapshot.config.compact_mode {
                     Some(view.snapshot.monitors.clone())
                 } else {
                     None
@@ -332,13 +335,28 @@ impl DashboardView {
             }
         }
 
-        let target_width = width_for_monitors(self.snapshot.monitors.len());
-        if (target_width - self.last_width).abs() > 0.5 {
-            self.last_width = target_width;
-            window.resize(size(px(target_width), px(WINDOW_HEIGHT)));
+        let (target_w, target_h) =
+            window_size_for(self.snapshot.config.compact_mode, self.snapshot.monitors.len());
+        if (target_w - self.last_width).abs() > 0.5 || (target_h - self.last_height).abs() > 0.5 {
+            self.last_width = target_w;
+            self.last_height = target_h;
+            window.resize(size(px(target_w), px(target_h)));
+            if let Some(hwnd) = win32_window::hwnd_from_window(window) {
+                win32_window::ensure_on_screen(hwnd);
+            }
         }
 
         cx.notify();
+    }
+
+    fn toggle_compact_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = !self.snapshot.config.compact_mode;
+        self.controller.set_flag("compact_mode", next, None);
+        if next {
+            self.view = ViewMode::Displays;
+        }
+        self.view_gen = self.view_gen.wrapping_add(1);
+        self.sync_from_controller(window, cx);
     }
 
     fn toggle_topmost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -526,6 +544,7 @@ impl DashboardView {
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let always_on_top = self.snapshot.config.always_on_top;
+        let compact_mode = self.snapshot.config.compact_mode;
         let settings_open = self.view == ViewMode::Settings;
         let logo = self.logo.clone();
 
@@ -588,37 +607,55 @@ impl DashboardView {
                     .flex()
                     .items_center()
                     .gap(px(2.0))
-                    .child(self.title_icon_button(
-                        "btn-pin",
-                        if always_on_top {
-                            "icons/pin.svg"
-                        } else {
-                            "icons/pin-off.svg"
-                        },
-                        12.0,
-                        always_on_top,
-                        false,
-                        if always_on_top { 0.0 } else { -0.35 },
-                        |this, window, cx| {
-                            this.toggle_topmost(window, cx);
-                        },
-                        cx,
-                    ))
-                    .child(self.title_icon_button(
-                        "btn-settings",
-                        "icons/settings.svg",
-                        14.0,
-                        settings_open,
-                        false,
-                        if settings_open { FRAC_PI_2 } else { 0.0 },
-                        |this, _window, cx| {
-                            this.view = if this.view == ViewMode::Settings {
-                                ViewMode::Displays
+                    .when(!compact_mode, |row| {
+                        row.child(self.title_icon_button(
+                            "btn-pin",
+                            if always_on_top {
+                                "icons/pin.svg"
                             } else {
-                                ViewMode::Settings
-                            };
-                            this.view_gen = this.view_gen.wrapping_add(1);
-                            cx.notify();
+                                "icons/pin-off.svg"
+                            },
+                            12.0,
+                            always_on_top,
+                            false,
+                            if always_on_top { 0.0 } else { -0.35 },
+                            |this, window, cx| {
+                                this.toggle_topmost(window, cx);
+                            },
+                            cx,
+                        ))
+                        .child(self.title_icon_button(
+                            "btn-settings",
+                            "icons/settings.svg",
+                            14.0,
+                            settings_open,
+                            false,
+                            if settings_open { FRAC_PI_2 } else { 0.0 },
+                            |this, _window, cx| {
+                                this.view = if this.view == ViewMode::Settings {
+                                    ViewMode::Displays
+                                } else {
+                                    ViewMode::Settings
+                                };
+                                this.view_gen = this.view_gen.wrapping_add(1);
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                    })
+                    .child(self.title_icon_button(
+                        "btn-compact",
+                        if compact_mode {
+                            "icons/maximize.svg"
+                        } else {
+                            "icons/minimize.svg"
+                        },
+                        13.0,
+                        false,
+                        false,
+                        0.0,
+                        |this, window, cx| {
+                            this.toggle_compact_mode(window, cx);
                         },
                         cx,
                     ))
@@ -2052,6 +2089,169 @@ impl DashboardView {
                 |el, t| el.opacity(t).mt(px(8.0 * (1.0 - t))),
             )
     }
+
+    fn render_compact_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.snapshot.monitors.len();
+        let max_limit = self.snapshot.config.max_dim_limit;
+        let view_anim_id = SharedString::from(format!("view-compact-{}", self.view_gen));
+        let all_hovered = self.is_hovered("compact-all-displays");
+        let connected_label = if count == 1 {
+            "Connected: 1 monitor".to_string()
+        } else {
+            format!("Connected: {count} monitors")
+        };
+
+        let mut rows = Vec::with_capacity(count);
+        for monitor in &self.snapshot.monitors {
+            let dim = self
+                .snapshot
+                .config
+                .monitors
+                .get(&monitor.name)
+                .copied()
+                .unwrap_or(0)
+                .min(max_limit);
+            let active = dim > 0;
+            let slider = self.monitor_sliders.get(&monitor.name).cloned();
+
+            rows.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme::white())
+                                    .child(format!("Display {}", monitor.index)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(if active {
+                                        theme::white()
+                                    } else {
+                                        theme::text_muted()
+                                    })
+                                    .child(format!("{dim}%")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                svg()
+                                    .path("icons/sun.svg")
+                                    .w(px(14.0))
+                                    .h(px(14.0))
+                                    .flex_shrink_0()
+                                    .text_color(if active {
+                                        theme::text_subtle()
+                                    } else {
+                                        theme::text_dim()
+                                    }),
+                            )
+                            .when_some(slider, |el, s| el.child(div().flex_1().min_w_0().child(s))),
+                    ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .px(px(16.0))
+            .pt(px(10.0))
+            .pb(px(10.0))
+            .child(if count == 0 {
+                div()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.0))
+                    .text_color(theme::text_muted())
+                    .child("No displays detected")
+                    .into_any_element()
+            } else {
+                div()
+                    .id("compact-rows-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(px(10.0))
+                    .overflow_y_scroll()
+                    .children(rows)
+                    .into_any_element()
+            })
+            .child(div().mt(px(8.0)).h(px(1.0)).bg(theme::border_header()))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .pt(px(8.0))
+                    .child(
+                        div()
+                            .id("compact-all-displays")
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                                this.set_hovered("compact-all-displays", *hovered, cx);
+                            }))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_compact_mode(window, cx);
+                            }))
+                            .with_spring(
+                                "compact-all-hover",
+                                SpringAnimation::new(BUTTON_SPRING)
+                                    .to(if all_hovered { 1.0_f32 } else { 0.0_f32 }),
+                                |el, h| {
+                                    let fg = lerp_rgba(theme::text_muted(), theme::neon(), h);
+                                    el.child(
+                                        svg()
+                                            .path("icons/monitor.svg")
+                                            .w(px(12.0))
+                                            .h(px(12.0))
+                                            .flex_shrink_0()
+                                            .text_color(fg),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(fg)
+                                            .child("All Displays"),
+                                    )
+                                },
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme::text_muted())
+                            .child(connected_label),
+                    ),
+            )
+            .with_animation(
+                view_anim_id,
+                Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t).mt(px(6.0 * (1.0 - t))),
+            )
+    }
 }
 
 impl Render for DashboardView {
@@ -2067,9 +2267,13 @@ impl Render for DashboardView {
             .bg(theme::bg_black())
             .text_color(theme::white())
             .child(self.render_title_bar(cx))
-            .child(match self.view {
-                ViewMode::Displays => self.render_displays_view(cx).into_any_element(),
-                ViewMode::Settings => self.render_settings_view(cx).into_any_element(),
+            .child(if self.snapshot.config.compact_mode {
+                self.render_compact_view(cx).into_any_element()
+            } else {
+                match self.view {
+                    ViewMode::Displays => self.render_displays_view(cx).into_any_element(),
+                    ViewMode::Settings => self.render_settings_view(cx).into_any_element(),
+                }
             })
     }
 }

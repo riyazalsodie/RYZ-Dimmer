@@ -129,9 +129,25 @@ pub const TINTS: [TintOption; 4] = [
     },
 ];
 
+pub const COMPACT_WINDOW_WIDTH: f32 = 340.0;
+
 pub fn width_for_monitors(count: usize) -> f32 {
     let needed = (count * 245 + count.saturating_sub(1) * 14 + 38) as f32;
     needed.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH)
+}
+
+pub fn compact_height_for_monitors(count: usize) -> f32 {
+    // 48px title bar + 20px vertical padding + rows (or empty state) + 38px footer.
+    let rows = if count == 0 { 64.0 } else { count as f32 * 56.0 };
+    (48.0 + 20.0 + rows + 38.0).clamp(170.0, 440.0)
+}
+
+pub fn window_size_for(compact_mode: bool, monitor_count: usize) -> (f32, f32) {
+    if compact_mode {
+        (COMPACT_WINDOW_WIDTH, compact_height_for_monitors(monitor_count))
+    } else {
+        (width_for_monitors(monitor_count), WINDOW_HEIGHT)
+    }
 }
 
 #[cfg(test)]
@@ -146,5 +162,14 @@ mod tests {
         assert_eq!(width_for_monitors(3), 801.0);
         assert_eq!(width_for_monitors(4), 1060.0);
         assert_eq!(width_for_monitors(5), 1100.0);
+    }
+
+    #[test]
+    fn compact_height_scales_and_clamps() {
+        assert_eq!(compact_height_for_monitors(0), 170.0);
+        assert_eq!(compact_height_for_monitors(1), 170.0);
+        assert_eq!(compact_height_for_monitors(2), 218.0);
+        assert_eq!(compact_height_for_monitors(3), 274.0);
+        assert_eq!(compact_height_for_monitors(10), 440.0);
     }
 }

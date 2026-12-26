@@ -25,7 +25,7 @@ use assets::EmbeddedAssets;
 use state::{AppController, SharedController, WindowRegistry};
 use tray::AppEvent;
 use ui::dashboard::DashboardView;
-use ui::theme::{TRAY_MENU_HEIGHT, TRAY_MENU_WIDTH, WINDOW_HEIGHT, width_for_monitors};
+use ui::theme::{TRAY_MENU_HEIGHT, TRAY_MENU_WIDTH};
 use ui::tray_menu::TrayMenuView;
 
 fn main() {
@@ -121,8 +121,8 @@ fn open_dashboard(cx: &mut App) {
 
     let controller = Arc::clone(&cx.global::<SharedController>().0);
     let cfg = controller.config();
-    let width = width_for_monitors(controller.monitors().len());
-    let bounds = Bounds::centered(None, size(px(width), px(WINDOW_HEIGHT)), cx);
+    let (width, height) = ui::theme::window_size_for(cfg.compact_mode, controller.monitors().len());
+    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
 
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -138,7 +138,7 @@ fn open_dashboard(cx: &mut App) {
         is_resizable: false,
         is_minimizable: true,
         window_background: WindowBackgroundAppearance::Transparent,
-        window_min_size: Some(size(px(width), px(WINDOW_HEIGHT))),
+        window_min_size: None,
         ..Default::default()
     };
 
