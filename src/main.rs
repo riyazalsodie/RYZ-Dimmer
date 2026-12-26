@@ -52,6 +52,7 @@ fn main() {
 
     // Native system tray icon message pump.
     tray::start(tx.clone());
+    let tray_tx = tx.clone();
 
     // Single-instance listener raising the dashboard on a second launch.
     let show_tx = tx;
@@ -64,6 +65,7 @@ fn main() {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             assets::load_fonts(cx);
+            tray::start_on_main_thread(tray_tx);
 
             cx.set_global(SharedController(Arc::clone(&controller)));
             cx.set_global(WindowRegistry::default());

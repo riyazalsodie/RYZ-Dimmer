@@ -1,351 +1,251 @@
-//! Win32 window utilities replacing Tauri's window management layer.
+//! Cross-platform native window helpers.
+//!
+//! Keeps the existing Windows implementation untouched in `win32_window_win.rs`
+//! and provides matching macOS (AppKit) and Linux (X11/Wayland) implementations.
 
-use std::ffi::c_void;
-use std::sync::OnceLock;
-use std::time::Duration;
+#[cfg(windows)]
+#[path = "win32_window_win.rs"]
+mod imp;
 
-use gpui::Window;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CallWindowProcW, DefWindowProcW, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC,
-    GetCursorPos, GetForegroundWindow, GetPropW, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, RemovePropW, SW_RESTORE,
-    SW_SHOW, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_NCCALCSIZE,
-    WM_NCDESTROY, WNDPROC, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE,
-    WS_EX_DLGMODALFRAME, WS_EX_WINDOWEDGE, WS_POPUP, WS_THICKFRAME,
-};
+#[cfg(windows)]
+pub use imp::*;
 
-use crate::monitors;
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::process::Command;
 
-pub fn hwnd_from_window(window: &Window) -> Option<isize> {
-    let handle = HasWindowHandle::window_handle(window).ok()?;
-    match handle.as_raw() {
-        RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
-        _ => None,
+    use gpui::Window;
+    use objc2_app_kit::{NSEvent, NSScreen, NSWindow, NSWindowLevel};
+    use objc2_foundation::{MainThreadMarker, NSPoint};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    use crate::monitors;
+
+    pub fn hwnd_from_window(window: &Window) -> Option<isize> {
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        match handle.as_raw() {
+            RawWindowHandle::AppKit(appkit) => Some(appkit.ns_view.as_ptr() as isize),
+            _ => None,
+        }
     }
-}
 
-const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-const DWMWCP_DONOTROUND: u32 = 1;
-const DWMWA_BORDER_COLOR: u32 = 34;
-const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
-const ORIG_WNDPROC_PROP: &str = "RYZ_ORIG_WNDPROC";
+    pub fn remove_window_frame(_hwnd: isize) {
+        // GPUI already renders a borderless transparent title bar on macOS.
+    }
 
-type DwmSetWindowAttributeFn =
-    unsafe extern "system" fn(HWND, u32, *const c_void, u32) -> i32;
-
-fn dwm_set_window_attribute() -> Option<DwmSetWindowAttributeFn> {
-    static FN: OnceLock<Option<DwmSetWindowAttributeFn>> = OnceLock::new();
-    *FN.get_or_init(|| unsafe {
-        let dll = wide("dwmapi.dll");
-        let module = LoadLibraryW(dll.as_ptr());
-        if module.is_null() {
+    fn nswindow_from_view(view_ptr: isize) -> Option<objc2::rc::Retained<NSWindow>> {
+        if view_ptr == 0 {
             return None;
         }
-        let proc = GetProcAddress(module, b"DwmSetWindowAttribute\0".as_ptr())?;
-        Some(std::mem::transmute::<_, DwmSetWindowAttributeFn>(proc))
-    })
-}
-
-unsafe extern "system" fn borderless_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    // Collapse the entire non-client area so GPUI's cached Windows 11 top border
-    // inset (1px) never shifts or clips the custom rounded root container.
-    if msg == WM_NCCALCSIZE {
-        return 0;
-    }
-
-    let prop = wide(ORIG_WNDPROC_PROP);
-    let prev = unsafe { GetPropW(hwnd, prop.as_ptr()) } as isize;
-    if msg == WM_NCDESTROY {
         unsafe {
-            RemovePropW(hwnd, prop.as_ptr());
-            if prev != 0 {
-                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev);
+            let view = view_ptr as *mut objc2_app_kit::NSView;
+            (*view).window()
+        }
+    }
+
+    pub fn set_always_on_top(hwnd: isize, enabled: bool) {
+        if let Some(win) = nswindow_from_view(hwnd) {
+            // Keep above normal apps (and slightly above NSScreenSaverWindowLevel overlays).
+            let level: NSWindowLevel = if enabled { 1001 } else { 0 };
+            win.setLevel(level);
+        }
+    }
+
+    fn primary_height() -> f64 {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return 0.0;
+        };
+        let screens = NSScreen::screens(mtm);
+        screens
+            .firstObject()
+            .map(|s| s.frame().size.height)
+            .unwrap_or(0.0)
+    }
+
+    pub fn outer_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        let win = nswindow_from_view(hwnd)?;
+        let frame = win.frame();
+        let main_h = primary_height();
+        let top_y = (main_h - (frame.origin.y + frame.size.height)).round() as i32;
+        Some((
+            frame.origin.x.round() as i32,
+            top_y,
+            frame.size.width.round() as i32,
+            frame.size.height.round() as i32,
+        ))
+    }
+
+    pub fn outer_position(hwnd: isize) -> Option<(i32, i32)> {
+        let (x, y, _, _) = outer_rect(hwnd)?;
+        Some((x, y))
+    }
+
+    pub fn set_outer_position(hwnd: isize, x: i32, y: i32) {
+        if let Some(win) = nswindow_from_view(hwnd) {
+            let frame = win.frame();
+            let main_h = primary_height();
+            let cocoa_y = main_h - (y as f64 + frame.size.height);
+            win.setFrameOrigin(NSPoint::new(x as f64, cocoa_y));
+        }
+    }
+
+    pub fn is_window_minimized(hwnd: isize) -> bool {
+        nswindow_from_view(hwnd).is_some_and(|w| w.isMiniaturized())
+    }
+
+    pub fn restore_and_clamp_position(hwnd: isize, saved_x: Option<i32>, saved_y: Option<i32>) {
+        if let (Some(x), Some(y)) = (saved_x, saved_y) {
+            if x > -30_000 && y > -30_000 {
+                set_outer_position(hwnd, x, y);
             }
         }
+        ensure_on_screen(hwnd);
     }
 
-    if prev != 0 {
-        let orig: WNDPROC = Some(unsafe { std::mem::transmute(prev) });
-        unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) }
-    } else {
-        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-    }
-}
-
-/// Remove the native Win32 frame, DWM outer 1px border stroke, and square
-/// shadow around a transparent GPUI window on both Windows 10 and Windows 11.
-pub fn remove_window_frame(hwnd: isize) {
-    if hwnd == 0 {
-        return;
-    }
-    let target = hwnd as HWND;
-    unsafe {
-        let style = GetWindowLongPtrW(target, GWL_STYLE) as u32;
-        let next_style = (style & !(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME)) | WS_POPUP;
-        SetWindowLongPtrW(target, GWL_STYLE, next_style as isize);
-
-        let ex_style = GetWindowLongPtrW(target, GWL_EXSTYLE) as u32;
-        let next_ex_style = ex_style & !(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME);
-        SetWindowLongPtrW(target, GWL_EXSTYLE, next_ex_style as isize);
-
-        if let Some(set_attr) = dwm_set_window_attribute() {
-            let corner_pref = DWMWCP_DONOTROUND;
-            let _ = set_attr(
-                target,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&corner_pref as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
-            let border_color = DWMWA_COLOR_NONE;
-            let _ = set_attr(
-                target,
-                DWMWA_BORDER_COLOR,
-                (&border_color as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
+    pub fn ensure_on_screen(hwnd: isize) {
+        let Some((pos_x, pos_y, width, height)) = outer_rect(hwnd) else {
+            return;
+        };
+        let list = monitors::enumerate();
+        if list.is_empty() {
+            return;
         }
-
-        let prop = wide(ORIG_WNDPROC_PROP);
-        if GetPropW(target, prop.as_ptr()).is_null() {
-            let prev = SetWindowLongPtrW(
-                target,
-                GWLP_WNDPROC,
-                borderless_wndproc as *const () as isize,
-            );
-            if prev != 0 {
-                SetPropW(target, prop.as_ptr(), prev as HANDLE);
-            }
-        }
-
-        SetWindowPos(
-            target,
-            std::ptr::null_mut(),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
-    }
-}
-
-pub fn set_always_on_top(hwnd: isize, enabled: bool) {
-    if hwnd == 0 {
-        return;
-    }
-    let insert_after = if enabled {
-        HWND_TOPMOST
-    } else {
-        HWND_NOTOPMOST
-    };
-    unsafe {
-        SetWindowPos(
-            hwnd as HWND,
-            insert_after,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-    }
-}
-
-pub fn outer_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
-    if hwnd == 0 {
-        return None;
-    }
-    let mut rect: RECT = unsafe { std::mem::zeroed() };
-    let ok = unsafe { GetWindowRect(hwnd as HWND, &mut rect) };
-    if ok == 0 {
-        return None;
-    }
-    Some((
-        rect.left,
-        rect.top,
-        rect.right - rect.left,
-        rect.bottom - rect.top,
-    ))
-}
-
-pub fn outer_position(hwnd: isize) -> Option<(i32, i32)> {
-    let (x, y, _, _) = outer_rect(hwnd)?;
-    Some((x, y))
-}
-
-pub fn set_outer_position(hwnd: isize, x: i32, y: i32) {
-    if hwnd == 0 {
-        return;
-    }
-    unsafe {
-        SetWindowPos(
-            hwnd as HWND,
-            std::ptr::null_mut(),
-            x,
-            y,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-    }
-}
-
-pub fn is_window_minimized(hwnd: isize) -> bool {
-    if hwnd == 0 {
-        return false;
-    }
-    unsafe { IsIconic(hwnd as HWND) != 0 }
-}
-
-pub fn restore_and_clamp_position(hwnd: isize, saved_x: Option<i32>, saved_y: Option<i32>) {
-    if let (Some(x), Some(y)) = (saved_x, saved_y) {
-        if x > -30_000 && y > -30_000 {
+        let target = list
+            .iter()
+            .find(|m| m.is_primary)
+            .unwrap_or(&list[0]);
+        let max_x = (target.work_x + target.work_width - width).max(target.work_x);
+        let max_y = (target.work_y + target.work_height - height).max(target.work_y);
+        let x = pos_x.clamp(target.work_x, max_x);
+        let y = pos_y.clamp(target.work_y, max_y);
+        if x != pos_x || y != pos_y {
             set_outer_position(hwnd, x, y);
         }
     }
-    ensure_on_screen(hwnd);
+
+    pub fn schedule_foreground(hwnd: isize) {
+        force_foreground(hwnd);
+    }
+
+    pub fn force_foreground(hwnd: isize) {
+        if let Some(win) = nswindow_from_view(hwnd) {
+            if win.isMiniaturized() {
+                win.deminiaturize(None);
+            }
+            win.makeKeyAndOrderFront(None);
+        }
+    }
+
+    pub fn cursor_position() -> (i32, i32) {
+        let pt = NSEvent::mouseLocation();
+        let main_h = primary_height();
+        (pt.x.round() as i32, (main_h - pt.y).round() as i32)
+    }
+
+    pub fn open_url(url: &str) {
+        let _ = Command::new("open").arg(url).spawn();
+    }
 }
 
-/// Pull the dashboard fully into a monitor's work area (screen minus taskbar)
-/// after a monitor is unplugged, rearranged, or the saved position goes stale.
-pub fn ensure_on_screen(hwnd: isize) {
-    let Some((pos_x, pos_y, width, height)) = outer_rect(hwnd) else {
-        return;
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::process::Command;
+
+    use gpui::Window;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{
+        ClientMessageEvent, ConnectionExt, EventMask, Window as XWindow,
     };
-    let monitor_list = monitors::enumerate();
-    if monitor_list.is_empty() {
-        return;
-    }
 
-    let rect = (pos_x, pos_y, width, height);
-    let mut target = monitor_list
-        .iter()
-        .find(|monitor| monitor.is_primary)
-        .unwrap_or(&monitor_list[0]);
-    let mut best_area = 0i64;
-    for monitor in &monitor_list {
-        let area = intersection_area(rect, monitor.work_rect());
-        if area > best_area {
-            best_area = area;
-            target = monitor;
+    pub fn hwnd_from_window(window: &Window) -> Option<isize> {
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        match handle.as_raw() {
+            RawWindowHandle::Xlib(xlib) => Some(xlib.window as isize),
+            RawWindowHandle::Xcb(xcb) => Some(xcb.window.get() as isize),
+            _ => None,
         }
     }
 
-    if best_area <= 0 {
-        let x = target.work_x + ((target.work_width - width) / 2).max(0);
-        let y = target.work_y + ((target.work_height - height) / 2).max(0);
-        set_outer_position(hwnd, x, y);
-        return;
+    pub fn remove_window_frame(_hwnd: isize) {
+        // GPUI creates frameless client-side-decorated transparent windows on Linux.
     }
 
-    let min_x = target.work_x;
-    let max_x = (target.work_x + target.work_width - width).max(min_x);
-    let min_y = target.work_y;
-    let max_y = (target.work_y + target.work_height - height).max(min_y);
-    let x = pos_x.clamp(min_x, max_x);
-    let y = pos_y.clamp(min_y, max_y);
-
-    if x != pos_x || y != pos_y {
-        set_outer_position(hwnd, x, y);
-    }
-}
-
-fn intersection_area(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> i64 {
-    let left = a.0.max(b.0);
-    let top = a.1.max(b.1);
-    let right = (a.0 + a.2).min(b.0 + b.2);
-    let bottom = (a.1 + a.3).min(b.1 + b.3);
-    if right <= left || bottom <= top {
-        return 0;
-    }
-    i64::from(right - left) * i64::from(bottom - top)
-}
-
-/// Windows' foreground lock can swallow the first activation request during
-/// login; retry briefly just like the previous build.
-pub fn schedule_foreground(hwnd: isize) {
-    if hwnd == 0 {
-        return;
-    }
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(120));
-        force_foreground(hwnd);
-        std::thread::sleep(Duration::from_millis(420));
-        force_foreground(hwnd);
-    });
-}
-
-pub fn force_foreground(hwnd: isize) {
-    if hwnd == 0 {
-        return;
-    }
-    unsafe {
-        let target = hwnd as HWND;
-        ShowWindow(
-            target,
-            if IsIconic(target) != 0 {
-                SW_RESTORE
-            } else {
-                SW_SHOW
-            },
+    pub fn set_always_on_top(hwnd: isize, enabled: bool) {
+        if hwnd == 0 || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            return;
+        }
+        let Ok((conn, screen_num)) = x11rb::connect(None) else {
+            return;
+        };
+        let root = conn.setup().roots[screen_num].root;
+        let (Ok(state_atom), Ok(above_atom)) = (
+            conn.intern_atom(false, b"_NET_WM_STATE"),
+            conn.intern_atom(false, b"_NET_WM_STATE_ABOVE"),
+        ) else {
+            return;
+        };
+        let (Ok(state_reply), Ok(above_reply)) = (state_atom.reply(), above_atom.reply()) else {
+            return;
+        };
+        let action = if enabled { 1u32 } else { 0u32 };
+        let event = ClientMessageEvent::new(
+            32,
+            hwnd as XWindow,
+            state_reply.atom,
+            [action, above_reply.atom, 0, 1, 0],
         );
-
-        let foreground = GetForegroundWindow();
-        let mut foreground_thread = 0u32;
-        if !foreground.is_null() {
-            foreground_thread = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
-        }
-        let current_thread = GetCurrentThreadId();
-        let attached = foreground_thread != 0
-            && foreground_thread != current_thread
-            && AttachThreadInput(foreground_thread, current_thread, 1) != 0;
-
-        BringWindowToTop(target);
-        SetForegroundWindow(target);
-
-        if attached {
-            AttachThreadInput(foreground_thread, current_thread, 0);
-        }
-    }
-}
-
-pub fn cursor_position() -> (i32, i32) {
-    let mut point: POINT = unsafe { std::mem::zeroed() };
-    unsafe {
-        if GetCursorPos(&mut point) != 0 {
-            (point.x, point.y)
-        } else {
-            (0, 0)
-        }
-    }
-}
-
-pub fn open_url(url: &str) {
-    let operation = wide("open");
-    let file = wide(url);
-    unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            operation.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
+        let _ = conn.send_event(
+            false,
+            root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            event,
         );
+        let _ = conn.flush();
+    }
+
+    pub fn outer_rect(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+
+    pub fn outer_position(_hwnd: isize) -> Option<(i32, i32)> {
+        None
+    }
+
+    pub fn set_outer_position(_hwnd: isize, _x: i32, _y: i32) {}
+
+    pub fn is_window_minimized(_hwnd: isize) -> bool {
+        false
+    }
+
+    pub fn restore_and_clamp_position(_hwnd: isize, _saved_x: Option<i32>, _saved_y: Option<i32>) {}
+
+    pub fn ensure_on_screen(_hwnd: isize) {}
+
+    pub fn schedule_foreground(_hwnd: isize) {}
+
+    pub fn force_foreground(_hwnd: isize) {}
+
+    pub fn cursor_position() -> (i32, i32) {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            return (0, 0);
+        }
+        let Ok((conn, screen_num)) = x11rb::connect(None) else {
+            return (0, 0);
+        };
+        let root = conn.setup().roots[screen_num].root;
+        if let Ok(cookie) = conn.query_pointer(root) {
+            if let Ok(reply) = cookie.reply() {
+                return (reply.root_x.into(), reply.root_y.into());
+            }
+        }
+        (0, 0)
+    }
+
+    pub fn open_url(url: &str) {
+        let _ = Command::new("xdg-open").arg(url).spawn();
     }
 }
 
-fn wide(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(std::iter::once(0)).collect()
-}
+#[cfg(not(windows))]
+pub use imp::*;

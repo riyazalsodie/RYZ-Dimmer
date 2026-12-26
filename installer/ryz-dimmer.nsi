@@ -2,7 +2,7 @@
 !include "MUI2.nsh"
 
 !define APP_NAME "RYZ Dimmer"
-!define APP_VERSION "1.1.0"
+!define APP_VERSION "1.2.0"
 !define APP_PUBLISHER "RYZ Studio"
 !define APP_EXE "ryz-dimmer.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"

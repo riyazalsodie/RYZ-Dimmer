@@ -1,23 +1,20 @@
-//! Monitor discovery with friendly hardware names.
+//! Cross-platform monitor discovery.
 //!
-//! Geometry/index/refresh rate come from the Win32 display APIs. Friendly
-//! model names are read straight from each panel's EDID blob in the registry,
-//! which is what gives us "DELL U2720Q" instead of "Generic PnP Monitor".
+//! - Windows: untouched `monitors_win.rs` (`EnumDisplayMonitors` + EDID names).
+//! - macOS: CoreGraphics `CGDisplay::active_displays()`.
+//! - Linux: Wayland (`wl_output` + `zxdg_output_manager_v1`), falling back to X11 RandR.
 
-#![allow(unsafe_op_in_unsafe_fn)]
+#[cfg(windows)]
+#[path = "monitors_win.rs"]
+mod imp;
 
-use std::mem::size_of;
+#[cfg(windows)]
+pub use imp::*;
 
+#[cfg(not(windows))]
 use serde::Serialize;
-use winreg::enums::*;
-use winreg::RegKey;
-use windows_sys::Win32::Foundation::{BOOL, LPARAM, RECT, TRUE};
-use windows_sys::Win32::Graphics::Gdi::{
-    EnumDisplayDevicesW, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
-    DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{EDD_GET_DEVICE_INTERFACE_NAME, MONITORINFOF_PRIMARY};
 
+#[cfg(not(windows))]
 #[derive(Debug, Clone, Serialize)]
 pub struct MonitorInfo {
     pub index: usize,
@@ -29,15 +26,14 @@ pub struct MonitorInfo {
     pub y: i32,
     pub refresh_rate: u32,
     pub is_primary: bool,
-    /// Work area (screen minus taskbar) used to clamp the dashboard on-screen.
     pub work_x: i32,
     pub work_y: i32,
     pub work_width: i32,
     pub work_height: i32,
-    /// Every name this display has been known by, used to heal saved dim levels.
     pub aliases: Vec<String>,
 }
 
+#[cfg(not(windows))]
 impl MonitorInfo {
     pub fn rect(&self) -> (i32, i32, i32, i32) {
         (self.x, self.y, self.width, self.height)
@@ -48,45 +44,7 @@ impl MonitorInfo {
     }
 }
 
-struct RawMonitor {
-    name: String,
-    rect: RECT,
-    work: RECT,
-    primary: bool,
-}
-
-pub fn enumerate() -> Vec<MonitorInfo> {
-    let mut raw: Vec<RawMonitor> = Vec::new();
-
-    unsafe {
-        EnumDisplayMonitors(
-            std::ptr::null_mut::<core::ffi::c_void>() as HDC,
-            std::ptr::null(),
-            Some(monitor_callback),
-            &mut raw as *mut _ as LPARAM,
-        );
-    }
-
-    // Match Windows' own display numbering (`\\.\DISPLAY2` is "Display 2"),
-    // then fall back to left-to-right ordering for virtual displays.
-    raw.sort_by_key(|m| {
-        (
-            display_number(&m.name).unwrap_or(usize::MAX),
-            m.rect.left,
-            m.rect.top,
-        )
-    });
-
-    raw.into_iter()
-        .enumerate()
-        .map(|(position, monitor)| {
-            let index = display_number(&monitor.name).unwrap_or(position + 1);
-            build_monitor(index, monitor)
-        })
-        .collect()
-}
-
-/// Cheap change detector for the monitor watcher.
+#[cfg(not(windows))]
 pub fn signature(monitors: &[MonitorInfo]) -> String {
     let mut parts: Vec<String> = monitors
         .iter()
@@ -96,231 +54,428 @@ pub fn signature(monitors: &[MonitorInfo]) -> String {
     parts.join("|")
 }
 
-unsafe extern "system" fn monitor_callback(
-    monitor: HMONITOR,
-    _hdc: HDC,
-    _clip: *mut RECT,
-    data: LPARAM,
-) -> BOOL {
-    let list = &mut *(data as *mut Vec<RawMonitor>);
+#[cfg(target_os = "macos")]
+pub fn enumerate() -> Vec<MonitorInfo> {
+    use core_graphics::display::CGDisplay;
 
-    let mut info: MONITORINFOEXW = std::mem::zeroed();
-    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    let Ok(ids) = CGDisplay::active_displays() else {
+        return Vec::new();
+    };
+    let mut monitors = Vec::with_capacity(ids.len());
+    for (idx, id) in ids.into_iter().enumerate() {
+        let display = CGDisplay::new(id);
+        let bounds = display.bounds();
+        let refresh = display
+            .display_mode()
+            .map(|m| m.refresh_rate().round() as u32)
+            .unwrap_or(60);
+        let is_primary = display.is_main();
+        let is_builtin = display.is_builtin();
+        let model_name = if is_builtin {
+            "Built-in Display".to_string()
+        } else {
+            format!("External Display {}", idx + 1)
+        };
+        let x = bounds.origin.x.round() as i32;
+        let y = bounds.origin.y.round() as i32;
+        let width = bounds.size.width.round() as i32;
+        let height = bounds.size.height.round() as i32;
 
-    if GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) != 0 {
-        list.push(RawMonitor {
-            name: utf16_string(&info.szDevice),
-            rect: info.monitorInfo.rcMonitor,
-            work: info.monitorInfo.rcWork,
-            primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+        monitors.push(MonitorInfo {
+            index: idx + 1,
+            name: format!("cg:{id}"),
+            model_name,
+            width,
+            height,
+            x,
+            y,
+            refresh_rate: refresh,
+            is_primary,
+            work_x: x,
+            work_y: y,
+            work_width: width,
+            work_height: height,
+            aliases: Vec::new(),
         });
     }
-
-    TRUE
+    monitors.sort_by_key(|m| (!m.is_primary, m.x, m.y));
+    for (i, m) in monitors.iter_mut().enumerate() {
+        m.index = i + 1;
+    }
+    monitors
 }
 
-fn build_monitor(index: usize, raw: RawMonitor) -> MonitorInfo {
-    let width = raw.rect.right - raw.rect.left;
-    let height = raw.rect.bottom - raw.rect.top;
-
-    let refresh_rate = refresh_rate(&raw.name);
-    let (device_string, device_id) = display_device(&raw.name);
-    let model_name = friendly_name(&raw.name, &device_string, &device_id);
-
-    let mut aliases: Vec<String> = Vec::new();
-    for candidate in [
-        raw.name.clone(),
-        format!(r"\\.\DISPLAY{}", index),
-        model_name.clone(),
-        device_string,
-    ] {
-        push_alias(&mut aliases, &candidate);
-    }
-
-    MonitorInfo {
-        index,
-        name: raw.name,
-        model_name,
-        width,
-        height,
-        x: raw.rect.left,
-        y: raw.rect.top,
-        refresh_rate,
-        is_primary: raw.primary,
-        work_x: raw.work.left,
-        work_y: raw.work.top,
-        work_width: raw.work.right - raw.work.left,
-        work_height: raw.work.bottom - raw.work.top,
-        aliases,
-    }
-}
-
-fn display_number(device_name: &str) -> Option<usize> {
-    device_name
-        .rsplit_once("DISPLAY")
-        .and_then(|(_, number)| number.trim().parse().ok())
-}
-
-fn push_alias(aliases: &mut Vec<String>, value: &str) {
-    let value = value.trim();
-    if value.is_empty() {
-        return;
-    }
-    if !aliases
-        .iter()
-        .any(|existing| existing.eq_ignore_ascii_case(value))
-    {
-        aliases.push(value.to_string());
-    }
-}
-
-fn refresh_rate(device_name: &str) -> u32 {
-    let wide = wide(device_name);
-    let mut devmode: windows_sys::Win32::Graphics::Gdi::DEVMODEW = unsafe { std::mem::zeroed() };
-    devmode.dmSize = size_of::<windows_sys::Win32::Graphics::Gdi::DEVMODEW>() as u16;
-
-    let ok = unsafe { EnumDisplaySettingsW(wide.as_ptr(), ENUM_CURRENT_SETTINGS, &mut devmode) };
-    if ok != 0 && devmode.dmDisplayFrequency > 1 {
-        devmode.dmDisplayFrequency
-    } else {
-        60
-    }
-}
-
-fn display_device(adapter_name: &str) -> (String, String) {
-    let wide = wide(adapter_name);
-    let mut device: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
-    device.cb = size_of::<DISPLAY_DEVICEW>() as u32;
-
-    // The interface-name flag exposes `\\?\DISPLAY#HARDWAREID#INSTANCE#{guid}`,
-    // which maps 1:1 to the registry key that holds the panel's EDID blob.
-    let mut ok = unsafe {
-        EnumDisplayDevicesW(
-            wide.as_ptr(),
-            0,
-            &mut device,
-            EDD_GET_DEVICE_INTERFACE_NAME,
-        )
-    };
-    if ok == 0 {
-        device = unsafe { std::mem::zeroed() };
-        device.cb = size_of::<DISPLAY_DEVICEW>() as u32;
-        ok = unsafe { EnumDisplayDevicesW(wide.as_ptr(), 0, &mut device, 0) };
-    }
-    if ok == 0 {
-        return (String::new(), String::new());
-    }
-    (
-        utf16_string(&device.DeviceString),
-        utf16_string(&device.DeviceID),
-    )
-}
-
-fn friendly_name(_device_name: &str, device_string: &str, device_id: &str) -> String {
-    if let Some(model) = edid_model(device_id) {
-        if !is_generic(&model) {
-            return model;
+#[cfg(target_os = "linux")]
+pub fn enumerate() -> Vec<MonitorInfo> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let wl = wayland_monitors::enumerate();
+        if !wl.is_empty() {
+            return wl;
         }
     }
-    if !is_generic(device_string) {
-        return device_string.trim().to_string();
+    if std::env::var_os("DISPLAY").is_some() {
+        return x11_monitors::enumerate();
     }
-    // Last resort: EDID-less virtual displays keep their GDI adapter name.
-    "Generic PnP Monitor".to_string()
+    Vec::new()
 }
 
-fn is_generic(value: &str) -> bool {
-    let lower = value.trim().to_ascii_lowercase();
-    lower.is_empty()
-        || lower.contains("generic")
-        || lower.contains("standard monitor")
-        || lower.contains("microsoft")
-        || lower.contains("unknown")
-        || lower.contains("plug and play")
-}
+#[cfg(target_os = "linux")]
+mod wayland_monitors {
+    use std::collections::HashMap;
 
-/// Read the monitor descriptor (0xFC) out of the EDID blob exposed by the PnP
-/// driver. This is the same friendly name Windows shows in Settings.
-fn edid_model(device_id: &str) -> Option<String> {
-    for path in edid_registry_paths(device_id) {
-        let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(path) else {
-            continue;
-        };
-        let Ok(raw) = key.get_raw_value("EDID") else {
-            continue;
-        };
-        if let Some(name) = parse_edid_name(&raw.bytes) {
-            return Some(name);
-        }
-    }
-    None
-}
+    use wayland_client::protocol::{wl_output, wl_registry};
+    use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
+    use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
-fn edid_registry_paths(device_id: &str) -> Vec<String> {
-    let mut paths = Vec::new();
+    use super::MonitorInfo;
 
-    // Device interface path: \\?\DISPLAY#MSI30B9#5&2aeded4&0&UID176384#{guid}
-    if let Some(rest) = device_id.strip_prefix("\\\\?\\") {
-        let parts: Vec<&str> = rest.split('#').collect();
-        if parts.len() >= 3 {
-            paths.push(format!(
-                r"SYSTEM\CurrentControlSet\Enum\{}\{}\{}\Device Parameters",
-                parts[0], parts[1], parts[2]
-            ));
-        }
+    #[derive(Default)]
+    struct OutputData {
+        output: Option<wl_output::WlOutput>,
+        name: String,
+        description: String,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        logical_x: Option<i32>,
+        logical_y: Option<i32>,
+        logical_w: Option<i32>,
+        logical_h: Option<i32>,
+        refresh_mhz: i32,
     }
 
-    // Devnode path: MONITOR\MSI30B9\{4d36e96e-...}\0001
-    let parts: Vec<&str> = device_id.trim().split('\\').collect();
-    if parts.len() >= 2 && parts[0].eq_ignore_ascii_case("MONITOR") {
-        let hardware_id = parts[1];
-        if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(format!(
-            r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{}",
-            hardware_id
-        )) {
-            for instance in key.enum_keys().flatten() {
-                paths.push(format!(
-                    r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{}\{}\Device Parameters",
-                    hardware_id, instance
-                ));
+    #[derive(Default)]
+    struct State {
+        xdg_mgr: Option<zxdg_output_manager_v1::ZxdgOutputManagerV1>,
+        outputs: Vec<OutputData>,
+        by_output: HashMap<u32, usize>,
+        by_xdg: HashMap<u32, usize>,
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, ()> for State {
+        fn event(
+            state: &mut Self,
+            registry: &wl_registry::WlRegistry,
+            event: wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            qh: &QueueHandle<Self>,
+        ) {
+            if let wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } = event
+            {
+                match interface.as_str() {
+                    "wl_output" => {
+                        let out = registry.bind::<wl_output::WlOutput, _, _>(
+                            name,
+                            version.min(4),
+                            qh,
+                            (),
+                        );
+                        let idx = state.outputs.len();
+                        let obj_id = out.id().protocol_id();
+                        state.by_output.insert(obj_id, idx);
+                        state.outputs.push(OutputData {
+                            output: Some(out),
+                            ..Default::default()
+                        });
+                    }
+                    "zxdg_output_manager_v1" => {
+                        let mgr = registry.bind::<zxdg_output_manager_v1::ZxdgOutputManagerV1, _, _>(
+                            name,
+                            version.min(3),
+                            qh,
+                            (),
+                        );
+                        state.xdg_mgr = Some(mgr);
+                    }
+                    _ => {}
+                }
             }
         }
     }
 
-    paths
-}
-
-fn parse_edid_name(edid: &[u8]) -> Option<String> {
-    if edid.len() < 128 {
-        return None;
-    }
-    // Four 18-byte descriptor blocks start at offset 54.
-    for offset in [54usize, 72, 90, 108] {
-        let block = edid.get(offset..offset + 18)?;
-        if block[0] != 0 || block[1] != 0 || block[3] != 0xFC {
-            continue;
+    impl Dispatch<wl_output::WlOutput, ()> for State {
+        fn event(
+            state: &mut Self,
+            output: &wl_output::WlOutput,
+            event: wl_output::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            let Some(&idx) = state.by_output.get(&output.id().protocol_id()) else {
+                return;
+            };
+            let entry = &mut state.outputs[idx];
+            match event {
+                wl_output::Event::Geometry { x, y, model, .. } => {
+                    entry.x = x;
+                    entry.y = y;
+                    if entry.description.is_empty() && !model.trim().is_empty() {
+                        entry.description = model;
+                    }
+                }
+                wl_output::Event::Mode {
+                    flags,
+                    width,
+                    height,
+                    refresh,
+                } => {
+                    if let WEnum::Value(f) = flags {
+                        if f.contains(wl_output::Mode::Current) {
+                            entry.width = width;
+                            entry.height = height;
+                            entry.refresh_mhz = refresh;
+                        }
+                    }
+                }
+                wl_output::Event::Name { name } => {
+                    if entry.name.is_empty() {
+                        entry.name = name;
+                    }
+                }
+                wl_output::Event::Description { description } => {
+                    if !description.trim().is_empty() {
+                        entry.description = description;
+                    }
+                }
+                _ => {}
+            }
         }
-        let name: String = block[5..]
-            .iter()
-            .take_while(|&&byte| byte != 0x0A && byte != 0)
-            .map(|&byte| byte as char)
+    }
+
+    impl Dispatch<zxdg_output_manager_v1::ZxdgOutputManagerV1, ()> for State {
+        fn event(
+            _: &mut Self,
+            _: &zxdg_output_manager_v1::ZxdgOutputManagerV1,
+            _: zxdg_output_manager_v1::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<zxdg_output_v1::ZxdgOutputV1, ()> for State {
+        fn event(
+            state: &mut Self,
+            xdg: &zxdg_output_v1::ZxdgOutputV1,
+            event: zxdg_output_v1::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            let Some(&idx) = state.by_xdg.get(&xdg.id().protocol_id()) else {
+                return;
+            };
+            let entry = &mut state.outputs[idx];
+            match event {
+                zxdg_output_v1::Event::LogicalPosition { x, y } => {
+                    entry.logical_x = Some(x);
+                    entry.logical_y = Some(y);
+                }
+                zxdg_output_v1::Event::LogicalSize { width, height } => {
+                    entry.logical_w = Some(width);
+                    entry.logical_h = Some(height);
+                }
+                zxdg_output_v1::Event::Name { name } => {
+                    entry.name = name;
+                }
+                zxdg_output_v1::Event::Description { description } => {
+                    if !description.trim().is_empty() {
+                        entry.description = description;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    use wayland_client::Proxy;
+
+    pub fn enumerate() -> Vec<MonitorInfo> {
+        let Ok(conn) = Connection::connect_to_env() else {
+            return Vec::new();
+        };
+        let display = conn.display();
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut state = State::default();
+        let _registry = display.get_registry(&qh, ());
+
+        if queue.roundtrip(&mut state).is_err() {
+            return Vec::new();
+        }
+        if let Some(mgr) = state.xdg_mgr.clone() {
+            for idx in 0..state.outputs.len() {
+                if let Some(out) = state.outputs[idx].output.as_ref() {
+                    let xdg = mgr.get_xdg_output(out, &qh, ());
+                    state.by_xdg.insert(xdg.id().protocol_id(), idx);
+                }
+            }
+            let _ = queue.roundtrip(&mut state);
+        } else {
+            let _ = queue.roundtrip(&mut state);
+        }
+
+        let mut monitors: Vec<MonitorInfo> = state
+            .outputs
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, o)| {
+                let width = o.logical_w.unwrap_or(o.width);
+                let height = o.logical_h.unwrap_or(o.height);
+                if width <= 0 || height <= 0 {
+                    return None;
+                }
+                let x = o.logical_x.unwrap_or(o.x);
+                let y = o.logical_y.unwrap_or(o.y);
+                let name = if o.name.is_empty() {
+                    format!("WL-{}", idx + 1)
+                } else {
+                    o.name
+                };
+                let model_name = if o.description.is_empty() {
+                    name.clone()
+                } else {
+                    o.description
+                };
+                let refresh_rate = if o.refresh_mhz > 0 {
+                    (f64::from(o.refresh_mhz) / 1000.0).round() as u32
+                } else {
+                    60
+                };
+                Some(MonitorInfo {
+                    index: idx + 1,
+                    name,
+                    model_name,
+                    width,
+                    height,
+                    x,
+                    y,
+                    refresh_rate,
+                    is_primary: x == 0 && y == 0,
+                    work_x: x,
+                    work_y: y,
+                    work_width: width,
+                    work_height: height,
+                    aliases: Vec::new(),
+                })
+            })
             .collect();
-        let name = name.trim().to_string();
-        if !name.is_empty() {
-            return Some(name);
+
+        if !monitors.is_empty() && !monitors.iter().any(|m| m.is_primary) {
+            monitors[0].is_primary = true;
         }
+        monitors.sort_by_key(|m| (!m.is_primary, m.x, m.y));
+        for (i, m) in monitors.iter_mut().enumerate() {
+            m.index = i + 1;
+        }
+        monitors
     }
-    None
 }
 
-fn wide(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(std::iter::once(0)).collect()
-}
+#[cfg(target_os = "linux")]
+mod x11_monitors {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::randr::ConnectionExt as RandrExt;
 
-fn utf16_string(buffer: &[u16]) -> String {
-    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-    String::from_utf16_lossy(&buffer[..end])
-        .trim()
-        .trim_matches('\u{0}')
-        .to_string()
+    use super::MonitorInfo;
+
+    pub fn enumerate() -> Vec<MonitorInfo> {
+        let Ok((conn, screen_num)) = x11rb::connect(None) else {
+            return Vec::new();
+        };
+        let root = conn.setup().roots[screen_num].root;
+        let Ok(res_cookie) = conn.randr_get_screen_resources_current(root) else {
+            return Vec::new();
+        };
+        let Ok(res) = res_cookie.reply() else {
+            return Vec::new();
+        };
+        let primary_output = conn
+            .randr_get_output_primary(root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.output)
+            .unwrap_or(0);
+
+        let mut monitors = Vec::new();
+        for &output in &res.outputs {
+            let Ok(info_cookie) = conn.randr_get_output_info(output, res.config_timestamp) else {
+                continue;
+            };
+            let Ok(info) = info_cookie.reply() else {
+                continue;
+            };
+            if info.crtc == 0 || info.connection != x11rb::protocol::randr::Connection::CONNECTED {
+                continue;
+            }
+            let Ok(crtc_cookie) = conn.randr_get_crtc_info(info.crtc, res.config_timestamp) else {
+                continue;
+            };
+            let Ok(crtc) = crtc_cookie.reply() else {
+                continue;
+            };
+            if crtc.width == 0 || crtc.height == 0 {
+                continue;
+            }
+
+            let refresh_rate = res
+                .modes
+                .iter()
+                .find(|m| m.id == crtc.mode)
+                .map(|m| {
+                    let total = f64::from(m.htotal) * f64::from(m.vtotal);
+                    if total > 0.0 {
+                        (f64::from(m.dot_clock) / total).round() as u32
+                    } else {
+                        60
+                    }
+                })
+                .unwrap_or(60);
+
+            let name = String::from_utf8_lossy(&info.name).trim().to_string();
+            let display_name = if name.is_empty() {
+                format!("X11-{}", monitors.len() + 1)
+            } else {
+                name
+            };
+            let x = i32::from(crtc.x);
+            let y = i32::from(crtc.y);
+            let width = i32::from(crtc.width);
+            let height = i32::from(crtc.height);
+
+            monitors.push(MonitorInfo {
+                index: monitors.len() + 1,
+                name: display_name.clone(),
+                model_name: display_name,
+                width,
+                height,
+                x,
+                y,
+                refresh_rate,
+                is_primary: output == primary_output,
+                work_x: x,
+                work_y: y,
+                work_width: width,
+                work_height: height,
+                aliases: Vec::new(),
+            });
+        }
+
+        if !monitors.is_empty() && !monitors.iter().any(|m| m.is_primary) {
+            monitors[0].is_primary = true;
+        }
+        monitors.sort_by_key(|m| (!m.is_primary, m.x, m.y));
+        for (i, m) in monitors.iter_mut().enumerate() {
+            m.index = i + 1;
+        }
+        monitors
+    }
 }

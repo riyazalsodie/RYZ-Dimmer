@@ -1,16 +1,22 @@
-//! Persistent configuration, stored in `HKCU\Software\RYZDimmer` exactly like
-//! the original PyQt build so an existing install keeps its settings.
+//! Persistent configuration.
+//!
+//! Stored in `HKCU\Software\RYZDimmer` on Windows (preserving settings from
+//! earlier PyQt/Tauri builds), `~/Library/Application Support/RYZDimmer/config.json`
+//! on macOS, and `${XDG_CONFIG_HOME:-$HOME/.config}/ryz-dimmer/config.json` on Linux.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use winreg::enums::*;
+#[cfg(windows)]
 use winreg::RegKey;
+#[cfg(windows)]
+use winreg::enums::*;
 
+#[cfg(windows)]
 pub const REG_SUBKEY: &str = r"Software\RYZDimmer";
 
-/// A monitor's dim level, keyed by device name (`\\.\DISPLAY1`).
+/// A monitor's dim level, keyed by platform display name.
 pub type MonitorDims = HashMap<String, i32>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +54,7 @@ impl Default for Config {
 }
 
 impl Config {
+    #[cfg(windows)]
     pub fn load() -> Self {
         let mut cfg = Config::default();
 
@@ -111,6 +118,16 @@ impl Config {
         cfg
     }
 
+    #[cfg(not(windows))]
+    pub fn load() -> Self {
+        let mut cfg = unix_config_path()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<Config>(&text).ok())
+            .unwrap_or_default();
+        cfg.normalize();
+        cfg
+    }
+
     /// Clamp every value into a state the overlay engine can trust.
     pub fn normalize(&mut self) {
         self.max_dim_limit = self.max_dim_limit.clamp(50, 95);
@@ -123,6 +140,7 @@ impl Config {
         }
     }
 
+    #[cfg(windows)]
     pub fn save(&self) -> bool {
         let attempt = (|| -> std::io::Result<()> {
             let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -155,6 +173,22 @@ impl Config {
         })();
 
         attempt.is_ok()
+    }
+
+    #[cfg(not(windows))]
+    pub fn save(&self) -> bool {
+        let Some(path) = unix_config_path() else {
+            return false;
+        };
+        if let Some(parent) = path.parent() {
+            if std::fs::create_dir_all(parent).is_err() {
+                return false;
+            }
+        }
+        serde_json::to_string_pretty(self)
+            .ok()
+            .and_then(|json| std::fs::write(path, json).ok())
+            .is_some()
     }
 
     /// Exact match first, then any known alias. This heals saved dim levels when
@@ -223,6 +257,7 @@ pub fn parse_hex(value: &str) -> (u8, u8, u8) {
     }
 }
 
+#[cfg(windows)]
 fn legacy_json_path() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
@@ -234,4 +269,18 @@ fn legacy_json_path() -> Option<PathBuf> {
         }
     }
     candidates.into_iter().find(|p| p.is_file())
+}
+
+#[cfg(target_os = "macos")]
+fn unix_config_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join("Library/Application Support/RYZDimmer/config.json"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn unix_config_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("ryz-dimmer/config.json"))
 }
