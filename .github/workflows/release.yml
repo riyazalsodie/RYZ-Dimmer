@@ -1,0 +1,128 @@
+name: Release Windows Build
+
+on:
+  push:
+    tags:
+      - "[0-9]*.[0-9]*.[0-9]*"
+      - "v[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag / release to build and upload assets for"
+        required: true
+        default: "1.1.0"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-upload:
+    name: Build Windows x64 & Attach to Release
+    runs-on: windows-latest
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Determine release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          if (-not $tag) { throw "Release tag is empty." }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Target release tag: $tag"
+
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.TARGET }}
+
+      - name: Ensure NSIS is available
+        shell: pwsh
+        run: |
+          if (Get-Command makensis -ErrorAction SilentlyContinue) {
+            Write-Host "NSIS found on PATH."
+          } elseif (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+            "C:\Program Files (x86)\NSIS" >> $env:GITHUB_PATH
+            Write-Host "NSIS added to PATH from Program Files (x86)."
+          } else {
+            choco install nsis -y --no-progress
+            if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+              "C:\Program Files (x86)\NSIS" >> $env:GITHUB_PATH
+            }
+          }
+
+      - name: Build release binary
+        shell: pwsh
+        run: |
+          cargo build --release --locked --target $env:TARGET
+
+      - name: Build NSIS installer & stage assets
+        shell: pwsh
+        run: |
+          $nsi = Get-Content -Raw "installer/ryz-dimmer.nsi"
+          if ($nsi -notmatch '!define APP_VERSION "([^"]+)"') {
+            throw "Could not parse APP_VERSION from installer/ryz-dimmer.nsi"
+          }
+          $version = $Matches[1]
+          New-Item -ItemType Directory -Force -Path "target/$env:TARGET/release/bundle/nsis" | Out-Null
+          makensis "installer/ryz-dimmer.nsi"
+
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          $exeSrc = "target/$env:TARGET/release/ryz-dimmer.exe"
+          $setupSrc = "target/$env:TARGET/release/bundle/nsis/RYZ Dimmer_${version}_x64-setup.exe"
+          $exeDst = "dist/ryz-dimmer.exe"
+          $setupDst = "dist/RYZ_Dimmer_${version}_x64-setup.exe"
+
+          Copy-Item -Force $exeSrc $exeDst
+          Copy-Item -Force $setupSrc $setupDst
+
+          $exeHash = (Get-FileHash -Algorithm SHA256 $exeDst).Hash.ToLowerInvariant()
+          $setupHash = (Get-FileHash -Algorithm SHA256 $setupDst).Hash.ToLowerInvariant()
+          $exeSize = (Get-Item $exeDst).Length
+          $setupSize = (Get-Item $setupDst).Length
+
+          $sumsName = Split-Path -Leaf $setupDst
+          $sums = "$exeHash  ryz-dimmer.exe`n$setupHash  $sumsName`n"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "dist/SHA256SUMS.txt"), $sums, [System.Text.UTF8Encoding]::new($false))
+
+          "RELEASE_EXE_SIZE=$exeSize"
+          "RELEASE_SETUP_SIZE=$setupSize"
+          "RELEASE_SETUP_NAME=$sumsName"
+          Get-Content "dist/SHA256SUMS.txt"
+
+          @"
+          ### Built Windows Release Assets
+          | File | Size (bytes) | SHA-256 |
+          | --- | --- | --- |
+          | ``ryz-dimmer.exe`` | $exeSize | ``$exeHash`` |
+          | ``$sumsName`` | $setupSize | ``$setupHash`` |
+          "@ >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload assets to GitHub Release
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $assets = @(Get-ChildItem "dist/*" -File | ForEach-Object { $_.FullName })
+          gh release view $tag --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --repo "${{ github.repository }}" --clobber
+          } else {
+            gh release create $tag @assets --repo "${{ github.repository }}" --title "RYZ Dimmer v$tag" --generate-notes --draft
+          }
