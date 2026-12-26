@@ -16,6 +16,7 @@ pub struct TrayMenuView {
     controller: Arc<AppController>,
     snapshot: Snapshot,
     slider: Entity<NeonSlider>,
+    hovered_item: Option<&'static str>,
     on_open_dashboard: Box<dyn Fn(&mut App)>,
     on_hide_dashboard: Box<dyn Fn(&mut App)>,
     _activation_subscription: Subscription,
@@ -54,6 +55,7 @@ impl TrayMenuView {
             controller,
             snapshot,
             slider,
+            hovered_item: None,
             on_open_dashboard: Box::new(on_open_dashboard),
             on_hide_dashboard: Box::new(on_hide_dashboard),
             _activation_subscription: activation_subscription,
@@ -79,7 +81,22 @@ impl TrayMenuView {
         window.remove_window();
     }
 
+    fn set_hovered(&mut self, id: &'static str, hovered: bool, cx: &mut Context<Self>) {
+        let next = if hovered {
+            Some(id)
+        } else if self.hovered_item == Some(id) {
+            None
+        } else {
+            self.hovered_item
+        };
+        if next != self.hovered_item {
+            self.hovered_item = next;
+            cx.notify();
+        }
+    }
+
     fn menu_item(
+        &self,
         id: &'static str,
         icon_path: &'static str,
         label: &'static str,
@@ -87,6 +104,18 @@ impl TrayMenuView {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let is_hovered = self.hovered_item == Some(id);
+        let icon_color = if is_hovered {
+            theme::bg_black()
+        } else {
+            theme::white()
+        };
+        let check_color = if is_hovered {
+            theme::bg_black()
+        } else {
+            theme::neon()
+        };
+
         div()
             .id(id)
             .flex()
@@ -106,13 +135,29 @@ impl TrayMenuView {
                     .text_color(theme::bg_black())
                     .font_weight(FontWeight::EXTRA_BOLD)
             })
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                this.set_hovered(id, *hovered, cx);
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 on_click(this, window, cx);
             }))
-            .child(svg().path(icon_path).w(px(12.0)).h(px(12.0)).flex_shrink_0())
+            .child(
+                svg()
+                    .path(icon_path)
+                    .w(px(12.0))
+                    .h(px(12.0))
+                    .flex_shrink_0()
+                    .text_color(icon_color),
+            )
             .child(div().flex_1().truncate().child(label))
             .when(show_check, |el| {
-                el.child(svg().path("icons/check.svg").w(px(12.0)).h(px(12.0)))
+                el.child(
+                    svg()
+                        .path("icons/check.svg")
+                        .w(px(12.0))
+                        .h(px(12.0))
+                        .text_color(check_color),
+                )
             })
     }
 }
@@ -151,11 +196,17 @@ impl Render for TrayMenuView {
                     .text_size(px(11.0))
                     .font_weight(FontWeight::EXTRA_BOLD)
                     .text_color(theme::neon())
-                    .child(svg().path("icons/zap.svg").w(px(12.0)).h(px(12.0)))
+                    .child(
+                        svg()
+                            .path("icons/zap.svg")
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .text_color(theme::neon()),
+                    )
                     .child("RYZ DIMMER"),
             )
             .child(div().my(px(4.0)).h(px(1.0)).bg(theme::border_header()))
-            .child(Self::menu_item(
+            .child(self.menu_item(
                 "tray-open",
                 "icons/sliders.svg",
                 "Open Dashboard",
@@ -166,7 +217,7 @@ impl Render for TrayMenuView {
                 },
                 cx,
             ))
-            .child(Self::menu_item(
+            .child(self.menu_item(
                 "tray-hide",
                 "icons/minus.svg",
                 "Minimize to Tray",
@@ -177,7 +228,7 @@ impl Render for TrayMenuView {
                 },
                 cx,
             ))
-            .child(Self::menu_item(
+            .child(self.menu_item(
                 "tray-topmost",
                 "icons/pin.svg",
                 "Always on Top",
@@ -212,7 +263,7 @@ impl Render for TrayMenuView {
                     .child(div().flex_1().min_w_0().child(self.slider.clone())),
             )
             .child(div().my(px(4.0)).h(px(1.0)).bg(theme::border_header()))
-            .child(Self::menu_item(
+            .child(self.menu_item(
                 "tray-exit",
                 "icons/x.svg",
                 "Exit RYZ Dimmer",

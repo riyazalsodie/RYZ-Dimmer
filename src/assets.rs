@@ -117,15 +117,92 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     Some((rgba, info.width, info.height))
 }
 
+const LOGO_TARGET_SIZE: u32 = 40;
+
+fn downsample_rgba_box(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    let mut dst = vec![0u8; (dst_w * dst_h * 4) as usize];
+    let scale_x = src_w as f64 / dst_w as f64;
+    let scale_y = src_h as f64 / dst_h as f64;
+
+    for dy in 0..dst_h {
+        let sy0 = dy as f64 * scale_y;
+        let sy1 = (dy + 1) as f64 * scale_y;
+        let iy0 = sy0.floor() as u32;
+        let iy1 = (sy1.ceil() as u32).min(src_h);
+
+        for dx in 0..dst_w {
+            let sx0 = dx as f64 * scale_x;
+            let sx1 = (dx + 1) as f64 * scale_x;
+            let ix0 = sx0.floor() as u32;
+            let ix1 = (sx1.ceil() as u32).min(src_w);
+
+            let mut sum_r = 0.0f64;
+            let mut sum_g = 0.0f64;
+            let mut sum_b = 0.0f64;
+            let mut sum_a = 0.0f64;
+            let mut sum_w = 0.0f64;
+
+            for sy in iy0..iy1 {
+                let wy = (sy1.min((sy + 1) as f64) - sy0.max(sy as f64)).max(0.0);
+                for sx in ix0..ix1 {
+                    let wx = (sx1.min((sx + 1) as f64) - sx0.max(sx as f64)).max(0.0);
+                    let w = wx * wy;
+                    let idx = ((sy * src_w + sx) * 4) as usize;
+                    let a = src[idx + 3] as f64 / 255.0;
+                    sum_r += src[idx] as f64 * a * w;
+                    sum_g += src[idx + 1] as f64 * a * w;
+                    sum_b += src[idx + 2] as f64 * a * w;
+                    sum_a += a * w;
+                    sum_w += w;
+                }
+            }
+
+            let out = ((dy * dst_w + dx) * 4) as usize;
+            if sum_a > 0.0 && sum_w > 0.0 {
+                dst[out] = (sum_r / sum_a).round().clamp(0.0, 255.0) as u8;
+                dst[out + 1] = (sum_g / sum_a).round().clamp(0.0, 255.0) as u8;
+                dst[out + 2] = (sum_b / sum_a).round().clamp(0.0, 255.0) as u8;
+                dst[out + 3] = ((sum_a / sum_w) * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    dst
+}
+
 pub fn load_logo_image() -> Option<Arc<RenderImage>> {
-    let (mut bgra, width, height) = decode_png_rgba(LOGO_PNG)?;
+    let (rgba, width, height) = decode_png_rgba(LOGO_PNG)?;
+    let (mut bgra, out_w, out_h) = if width > LOGO_TARGET_SIZE || height > LOGO_TARGET_SIZE {
+        (
+            downsample_rgba_box(&rgba, width, height, LOGO_TARGET_SIZE, LOGO_TARGET_SIZE),
+            LOGO_TARGET_SIZE,
+            LOGO_TARGET_SIZE,
+        )
+    } else {
+        (rgba, width, height)
+    };
     for pixel in bgra.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    let frame = ImageFrame::from_bgra(width, height, bgra, Duration::ZERO).ok()?;
+    let frame = ImageFrame::from_bgra(out_w, out_h, bgra, Duration::ZERO).ok()?;
     Some(Arc::new(RenderImage::from_frames([frame])))
 }
 
 pub fn load_tray_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
     decode_png_rgba(TRAY_ICON_PNG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logo_downsamples_cleanly_to_40x40() {
+        let (rgba, w, h) = decode_png_rgba(LOGO_PNG).expect("logo.png should decode");
+        assert!(w > LOGO_TARGET_SIZE && h > LOGO_TARGET_SIZE);
+        let scaled = downsample_rgba_box(&rgba, w, h, LOGO_TARGET_SIZE, LOGO_TARGET_SIZE);
+        assert_eq!(scaled.len(), (LOGO_TARGET_SIZE * LOGO_TARGET_SIZE * 4) as usize);
+        assert!(scaled.chunks_exact(4).any(|p| p[3] > 200));
+        assert_eq!(scaled[3], 0);
+    }
 }

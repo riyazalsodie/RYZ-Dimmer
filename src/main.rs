@@ -145,6 +145,7 @@ fn open_dashboard(cx: &mut App) {
     let build_controller = Arc::clone(&controller);
     let task = cx.open_window(options, move |window, cx| {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
+            win32_window::remove_window_frame(hwnd);
             win32_window::restore_and_clamp_position(hwnd, cfg.window_x, cfg.window_y);
             win32_window::set_always_on_top(hwnd, cfg.always_on_top);
             build_controller.overlay.set_dashboard(hwnd);
@@ -263,6 +264,7 @@ fn toggle_tray_menu(cx: &mut App) {
     let menu_controller = Arc::clone(&controller);
     let task = cx.open_window(options, move |window, cx| {
         if let Some(hwnd) = win32_window::hwnd_from_window(window) {
+            win32_window::remove_window_frame(hwnd);
             win32_window::set_outer_position(hwnd, x, y);
             win32_window::force_foreground(hwnd);
         }

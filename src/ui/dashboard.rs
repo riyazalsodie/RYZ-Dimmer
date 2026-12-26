@@ -31,6 +31,7 @@ pub struct DashboardView {
     snapshot: Snapshot,
     view: ViewMode,
     refreshing: bool,
+    hovered_btn: Option<&'static str>,
     logo: Option<Arc<RenderImage>>,
     previews: HashMap<String, Arc<RenderImage>>,
     monitor_sliders: HashMap<String, Entity<NeonSlider>>,
@@ -122,6 +123,7 @@ impl DashboardView {
             snapshot,
             view: ViewMode::Displays,
             refreshing: false,
+            hovered_btn: None,
             logo: assets::load_logo_image(),
             previews: HashMap::new(),
             monitor_sliders,
@@ -130,6 +132,20 @@ impl DashboardView {
             last_width,
             _preview_task: preview_task,
             _bounds_subscription: bounds_subscription,
+        }
+    }
+
+    fn set_hovered_btn(&mut self, id: &'static str, hovered: bool, cx: &mut Context<Self>) {
+        let next = if hovered {
+            Some(id)
+        } else if self.hovered_btn == Some(id) {
+            None
+        } else {
+            self.hovered_btn
+        };
+        if next != self.hovered_btn {
+            self.hovered_btn = next;
+            cx.notify();
         }
     }
 
@@ -318,10 +334,9 @@ impl DashboardView {
             .h(px(48.0))
             .px(px(10.0))
             .gap(px(8.0))
-            .bg(theme::bg_black())
             .border_b_1()
             .border_color(theme::border_header())
-            .rounded_t(px(20.0))
+            .rounded_t(px(19.0))
             .child(
                 div()
                     .id("drag-region")
@@ -395,6 +410,9 @@ impl DashboardView {
                                         theme::white()
                                     })
                             })
+                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                                this.set_hovered_btn("pin", *hovered, cx);
+                            }))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_topmost(window, cx);
                             }))
@@ -406,7 +424,14 @@ impl DashboardView {
                                         "icons/pin-off.svg"
                                     })
                                     .w(px(12.0))
-                                    .h(px(12.0)),
+                                    .h(px(12.0))
+                                    .text_color(if always_on_top {
+                                        theme::neon()
+                                    } else if self.hovered_btn == Some("pin") {
+                                        theme::white()
+                                    } else {
+                                        theme::text_subtle()
+                                    }),
                             ),
                     )
                     .child(
@@ -442,6 +467,9 @@ impl DashboardView {
                                         theme::white()
                                     })
                             })
+                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                                this.set_hovered_btn("settings", *hovered, cx);
+                            }))
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.view = if this.view == ViewMode::Settings {
                                     ViewMode::Displays
@@ -450,7 +478,19 @@ impl DashboardView {
                                 };
                                 cx.notify();
                             }))
-                            .child(svg().path("icons/settings.svg").w(px(14.0)).h(px(14.0))),
+                            .child(
+                                svg()
+                                    .path("icons/settings.svg")
+                                    .w(px(14.0))
+                                    .h(px(14.0))
+                                    .text_color(if settings_open {
+                                        theme::neon()
+                                    } else if self.hovered_btn == Some("settings") {
+                                        theme::white()
+                                    } else {
+                                        theme::text_subtle()
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -464,10 +504,23 @@ impl DashboardView {
                             .cursor(CursorStyle::PointingHand)
                             .text_color(theme::text_subtle())
                             .hover(|style| style.bg(theme::white_alpha(0x1A)).text_color(theme::white()))
+                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                                this.set_hovered_btn("minimize", *hovered, cx);
+                            }))
                             .on_click(|_, window, _| {
                                 window.minimize_window();
                             })
-                            .child(svg().path("icons/minus.svg").w(px(14.0)).h(px(14.0))),
+                            .child(
+                                svg()
+                                    .path("icons/minus.svg")
+                                    .w(px(14.0))
+                                    .h(px(14.0))
+                                    .text_color(if self.hovered_btn == Some("minimize") {
+                                        theme::white()
+                                    } else {
+                                        theme::text_subtle()
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -481,6 +534,9 @@ impl DashboardView {
                             .cursor(CursorStyle::PointingHand)
                             .text_color(theme::text_subtle())
                             .hover(|style| style.bg(theme::danger_red()).text_color(theme::white()))
+                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                                this.set_hovered_btn("close", *hovered, cx);
+                            }))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(hwnd) = win32_window::hwnd_from_window(window) {
                                     if let Some((x, y)) = win32_window::outer_position(hwnd) {
@@ -500,7 +556,17 @@ impl DashboardView {
                                     cx.quit();
                                 }
                             }))
-                            .child(svg().path("icons/x.svg").w(px(14.0)).h(px(14.0))),
+                            .child(
+                                svg()
+                                    .path("icons/x.svg")
+                                    .w(px(14.0))
+                                    .h(px(14.0))
+                                    .text_color(if self.hovered_btn == Some("close") {
+                                        theme::white()
+                                    } else {
+                                        theme::text_subtle()
+                                    }),
+                            ),
                     ),
             )
     }
@@ -919,10 +985,25 @@ impl DashboardView {
                             .hover(|style| {
                                 style.bg(theme::white_alpha(0x0D)).text_color(theme::neon())
                             })
+                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                                this.set_hovered_btn("refresh", *hovered, cx);
+                            }))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.refresh_monitors(window, cx);
                             }))
-                            .child(svg().path("icons/refresh.svg").w(px(12.0)).h(px(12.0))),
+                            .child(
+                                svg()
+                                    .path("icons/refresh.svg")
+                                    .w(px(12.0))
+                                    .h(px(12.0))
+                                    .text_color(
+                                        if self.refreshing || self.hovered_btn == Some("refresh") {
+                                            theme::neon()
+                                        } else {
+                                            theme::text_muted()
+                                        },
+                                    ),
+                            ),
                     ),
             )
             .child(if count == 0 {
@@ -1212,6 +1293,11 @@ impl DashboardView {
                                                     .bg(theme::white_alpha(0x0D))
                                                     .text_color(theme::neon())
                                             })
+                                            .on_hover(cx.listener(
+                                                |this, hovered: &bool, _window, cx| {
+                                                    this.set_hovered_btn("reset", *hovered, cx);
+                                                },
+                                            ))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.controller.set_all_dims(0);
                                                 this.sync_from_controller(window, cx);
@@ -1220,7 +1306,14 @@ impl DashboardView {
                                                 svg()
                                                     .path("icons/rotate-ccw.svg")
                                                     .w(px(10.0))
-                                                    .h(px(10.0)),
+                                                    .h(px(10.0))
+                                                    .text_color(
+                                                        if self.hovered_btn == Some("reset") {
+                                                            theme::neon()
+                                                        } else {
+                                                            theme::text_muted()
+                                                        },
+                                                    ),
                                             )
                                             .child("Reset"),
                                     ),
