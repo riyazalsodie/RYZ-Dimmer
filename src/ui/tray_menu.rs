@@ -1,14 +1,17 @@
-//! Custom frameless tray context menu with embedded live dim slider.
+//! Custom frameless tray context menu with embedded live dim slider and spring animations.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    App, Context, CursorStyle, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::*, px, svg,
+    Animation, AnimationExt, App, Context, CursorStyle, ElementId, Entity, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
+    SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    ease_out_quint, prelude::*, px, svg,
 };
 
 use crate::state::{AppController, Snapshot, WindowRegistry};
+use crate::ui::motion::{self, BUTTON_SPRING, PRESS_SPRING, lerp_clamped, lerp_rgba};
 use crate::ui::slider::NeonSlider;
 use crate::ui::theme;
 
@@ -17,6 +20,7 @@ pub struct TrayMenuView {
     snapshot: Snapshot,
     slider: Entity<NeonSlider>,
     hovered_item: Option<&'static str>,
+    pressed_item: Option<&'static str>,
     on_open_dashboard: Box<dyn Fn(&mut App)>,
     on_hide_dashboard: Box<dyn Fn(&mut App)>,
     _activation_subscription: Subscription,
@@ -56,6 +60,7 @@ impl TrayMenuView {
             snapshot,
             slider,
             hovered_item: None,
+            pressed_item: None,
             on_open_dashboard: Box::new(on_open_dashboard),
             on_hide_dashboard: Box::new(on_hide_dashboard),
             _activation_subscription: activation_subscription,
@@ -89,8 +94,25 @@ impl TrayMenuView {
         } else {
             self.hovered_item
         };
+        if !hovered && self.pressed_item == Some(id) {
+            self.pressed_item = None;
+        }
         if next != self.hovered_item {
             self.hovered_item = next;
+            cx.notify();
+        }
+    }
+
+    fn set_pressed(&mut self, id: &'static str, pressed: bool, cx: &mut Context<Self>) {
+        let next = if pressed {
+            Some(id)
+        } else if self.pressed_item == Some(id) {
+            None
+        } else {
+            self.pressed_item
+        };
+        if next != self.pressed_item {
+            self.pressed_item = next;
             cx.notify();
         }
     }
@@ -104,61 +126,119 @@ impl TrayMenuView {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let is_hovered = self.hovered_item == Some(id);
-        let icon_color = if is_hovered {
-            theme::bg_black()
+        let hover_target = if self.hovered_item == Some(id) {
+            1.0_f32
         } else {
-            theme::white()
+            0.0_f32
         };
-        let check_color = if is_hovered {
-            theme::bg_black()
+        let press_target = if self.pressed_item == Some(id) {
+            1.0_f32
         } else {
-            theme::neon()
+            0.0_f32
         };
+        let spr_hover = ElementId::Name(SharedString::from(format!("{id}-hover")));
+        let spr_press = ElementId::Name(SharedString::from(format!("{id}-press")));
 
         div()
             .id(id)
-            .flex()
-            .items_center()
             .w_full()
             .h(px(30.0))
-            .px(px(10.0))
-            .gap(px(8.0))
-            .rounded(px(6.0))
             .cursor(CursorStyle::PointingHand)
-            .text_size(px(11.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme::white())
-            .hover(|style| {
-                style
-                    .bg(theme::neon())
-                    .text_color(theme::bg_black())
-                    .font_weight(FontWeight::EXTRA_BOLD)
-            })
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                 this.set_hovered(id, *hovered, cx);
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _window, cx| {
+                    this.set_pressed(id, true, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _window, cx| {
+                    this.set_pressed(id, false, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |this, _, _window, cx| {
+                    this.set_pressed(id, false, cx);
+                }),
+            )
             .on_click(cx.listener(move |this, _, window, cx| {
                 on_click(this, window, cx);
             }))
             .child(
-                svg()
-                    .path(icon_path)
-                    .w(px(12.0))
-                    .h(px(12.0))
-                    .flex_shrink_0()
-                    .text_color(icon_color),
+                div().size_full().with_spring(
+                    spr_hover,
+                    SpringAnimation::new(BUTTON_SPRING).to(hover_target),
+                    move |outer, raw_h| {
+                        let h = raw_h.clamp(0.0, 1.0);
+                        outer.flex().items_center().justify_center().child(
+                            div().with_spring(
+                                spr_press,
+                                SpringAnimation::new(PRESS_SPRING).to(press_target),
+                                move |el, raw_p| {
+                                    let p = raw_p.clamp(0.0, 1.0);
+                                    let bg_base = lerp_rgba(
+                                        theme::neon_alpha(0x00),
+                                        theme::neon(),
+                                        h,
+                                    );
+                                    let bg = lerp_rgba(bg_base, theme::neon_hover(), p * 0.65);
+                                    let fg = lerp_rgba(theme::white(), theme::bg_black(), h);
+                                    let check_fg = lerp_rgba(theme::neon(), theme::bg_black(), h);
+                                    let pad_x = lerp_clamped(10.0, 13.0, h);
+                                    let item_h = lerp_clamped(30.0, 27.5, p);
+
+                                    let mut el = el
+                                        .flex()
+                                        .items_center()
+                                        .w_full()
+                                        .h(px(item_h))
+                                        .px(px(pad_x))
+                                        .gap(px(8.0))
+                                        .rounded(px(6.0))
+                                        .bg(bg)
+                                        .text_size(px(11.0))
+                                        .font_weight(if h > 0.45 {
+                                            FontWeight::EXTRA_BOLD
+                                        } else {
+                                            FontWeight::SEMIBOLD
+                                        })
+                                        .text_color(fg);
+                                    if h > 0.04 {
+                                        el = el.shadow(vec![motion::neon_glow(
+                                            0.28 * h,
+                                            lerp_clamped(0.0, 10.0, h),
+                                            0.0,
+                                        )]);
+                                    }
+
+                                    el.child(
+                                        svg()
+                                            .path(icon_path)
+                                            .w(px(12.0))
+                                            .h(px(12.0))
+                                            .flex_shrink_0()
+                                            .text_color(fg),
+                                    )
+                                    .child(div().flex_1().truncate().child(label))
+                                    .when(show_check, |row| {
+                                        row.child(
+                                            svg()
+                                                .path("icons/check.svg")
+                                                .w(px(12.0))
+                                                .h(px(12.0))
+                                                .text_color(check_fg),
+                                        )
+                                    })
+                                },
+                            ),
+                        )
+                    },
+                ),
             )
-            .child(div().flex_1().truncate().child(label))
-            .when(show_check, |el| {
-                el.child(
-                    svg()
-                        .path("icons/check.svg")
-                        .w(px(12.0))
-                        .h(px(12.0))
-                        .text_color(check_color),
-                )
-            })
     }
 }
 
@@ -274,5 +354,10 @@ impl Render for TrayMenuView {
                 },
                 cx,
             ))
+            .with_animation(
+                "tray-menu-enter",
+                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t).mt(px(6.0 * (1.0 - t))),
+            )
     }
 }

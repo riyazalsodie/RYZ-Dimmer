@@ -1,20 +1,26 @@
 //! Main frameless OLED dashboard view (Displays + Settings).
 
 use std::collections::{HashMap, HashSet};
+use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, BoxShadow, Context, CursorStyle, Entity, FontWeight, ImageSource, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, RenderImage, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, hsla, img, point,
-    prelude::*, px, rgb, size, svg,
+    Animation, AnimationExt, App, BoxShadow, Context, CursorStyle, ElementId, Entity, FontWeight,
+    ImageSource, InteractiveElement, IntoElement, MouseButton, ParentElement, Radians, Render,
+    RenderImage, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Subscription,
+    Task, Transformation, Window, div, ease_out_quint, hsla, img, point, prelude::*, px, rgb,
+    size, svg,
 };
 
 use crate::assets;
 use crate::capture;
 use crate::monitors::MonitorInfo;
 use crate::state::{AppController, Snapshot, WindowRegistry};
+use crate::ui::motion::{
+    self, BUTTON_SPRING, CARD_SPRING, PRESS_SPRING, SLIDER_SPRING, SPIN_SPRING, lerp_clamped,
+    lerp_rgba,
+};
 use crate::ui::slider::NeonSlider;
 use crate::ui::switch::render_switch;
 use crate::ui::theme::{self, TINTS, WINDOW_HEIGHT, width_for_monitors};
@@ -30,8 +36,12 @@ pub struct DashboardView {
     controller: Arc<AppController>,
     snapshot: Snapshot,
     view: ViewMode,
+    view_gen: u64,
     refreshing: bool,
-    hovered_btn: Option<&'static str>,
+    refresh_spins: u32,
+    reset_spins: u32,
+    hovered_id: Option<SharedString>,
+    pressed_id: Option<SharedString>,
     logo: Option<Arc<RenderImage>>,
     previews: HashMap<String, Arc<RenderImage>>,
     monitor_sliders: HashMap<String, Entity<NeonSlider>>,
@@ -122,8 +132,12 @@ impl DashboardView {
             controller,
             snapshot,
             view: ViewMode::Displays,
+            view_gen: 0,
             refreshing: false,
-            hovered_btn: None,
+            refresh_spins: 0,
+            reset_spins: 0,
+            hovered_id: None,
+            pressed_id: None,
             logo: assets::load_logo_image(),
             previews: HashMap::new(),
             monitor_sliders,
@@ -135,16 +149,45 @@ impl DashboardView {
         }
     }
 
-    fn set_hovered_btn(&mut self, id: &'static str, hovered: bool, cx: &mut Context<Self>) {
+    fn is_hovered(&self, id: &str) -> bool {
+        self.hovered_id.as_deref() == Some(id)
+    }
+
+    fn is_pressed(&self, id: &str) -> bool {
+        self.pressed_id.as_deref() == Some(id)
+    }
+
+    fn set_hovered(&mut self, id: impl Into<SharedString>, hovered: bool, cx: &mut Context<Self>) {
+        let id = id.into();
         let next = if hovered {
-            Some(id)
-        } else if self.hovered_btn == Some(id) {
+            Some(id.clone())
+        } else if self.hovered_id.as_deref() == Some(id.as_ref()) {
             None
         } else {
-            self.hovered_btn
+            self.hovered_id.clone()
         };
-        if next != self.hovered_btn {
-            self.hovered_btn = next;
+        let mut changed = next != self.hovered_id;
+        self.hovered_id = next;
+        if !hovered && self.pressed_id.as_deref() == Some(id.as_ref()) {
+            self.pressed_id = None;
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn set_pressed(&mut self, id: impl Into<SharedString>, pressed: bool, cx: &mut Context<Self>) {
+        let id = id.into();
+        let next = if pressed {
+            Some(id)
+        } else if self.pressed_id.as_deref() == Some(id.as_ref()) {
+            None
+        } else {
+            self.pressed_id.clone()
+        };
+        if next != self.pressed_id {
+            self.pressed_id = next;
             cx.notify();
         }
     }
@@ -307,10 +350,178 @@ impl DashboardView {
 
     fn refresh_monitors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refreshing = true;
-        cx.notify();
+        self.refresh_spins = self.refresh_spins.wrapping_add(1);
         self.controller.refresh_monitors();
-        self.refreshing = false;
         self.sync_from_controller(window, cx);
+        let spin_id = self.refresh_spins;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(480))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.refresh_spins == spin_id {
+                    view.refreshing = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn title_icon_button(
+        &self,
+        id: &'static str,
+        icon_path: &'static str,
+        icon_size: f32,
+        active: bool,
+        danger: bool,
+        rotate_rad: f32,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hover_target = if self.is_hovered(id) { 1.0_f32 } else { 0.0_f32 };
+        let press_target = if self.is_pressed(id) { 1.0_f32 } else { 0.0_f32 };
+        let spr_hover = ElementId::Name(SharedString::from(format!("{id}-hover")));
+        let spr_press = ElementId::Name(SharedString::from(format!("{id}-press")));
+        let spr_rot = ElementId::Name(SharedString::from(format!("{id}-rot")));
+        let spr_active = ElementId::Name(SharedString::from(format!("{id}-active")));
+        let active_target = if active { 1.0_f32 } else { 0.0_f32 };
+
+        div()
+            .id(ElementId::Name(SharedString::new_static(id)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(26.0))
+            .h(px(26.0))
+            .cursor(CursorStyle::PointingHand)
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                this.set_hovered(id, *hovered, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _window, cx| {
+                    this.set_pressed(id, true, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _window, cx| {
+                    this.set_pressed(id, false, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |this, _, _window, cx| {
+                    this.set_pressed(id, false, cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                on_click(this, window, cx);
+            }))
+            .child(
+                div().with_spring(
+                    spr_active,
+                    SpringAnimation::new(BUTTON_SPRING).to(active_target),
+                    move |active_wrap, raw_a| {
+                        let a = raw_a.clamp(0.0, 1.0);
+                        active_wrap.child(
+                            div().with_spring(
+                                spr_hover,
+                                SpringAnimation::new(BUTTON_SPRING).to(hover_target),
+                                move |hover_wrap, raw_h| {
+                                    let h = raw_h.clamp(0.0, 1.0);
+                                    hover_wrap.child(
+                                        div().with_spring(
+                                            spr_press,
+                                            SpringAnimation::new(PRESS_SPRING).to(press_target),
+                                            move |btn, raw_p| {
+                                                let p = raw_p.clamp(0.0, 1.0);
+                                                let size_px = lerp_clamped(26.0, 22.5, p);
+
+                                                let bg = if danger {
+                                                    lerp_rgba(
+                                                        theme::white_alpha(0x00),
+                                                        theme::danger_red(),
+                                                        h,
+                                                    )
+                                                } else {
+                                                    let inactive_bg = lerp_rgba(
+                                                        theme::white_alpha(0x00),
+                                                        theme::white_alpha(0x1C),
+                                                        h,
+                                                    );
+                                                    let active_bg = lerp_rgba(
+                                                        theme::neon_alpha(0x1A),
+                                                        theme::neon_alpha(0x33),
+                                                        h,
+                                                    );
+                                                    lerp_rgba(inactive_bg, active_bg, a)
+                                                };
+
+                                                let icon_color = if danger {
+                                                    lerp_rgba(theme::text_subtle(), theme::white(), h)
+                                                } else {
+                                                    let inactive_fg = lerp_rgba(
+                                                        theme::text_subtle(),
+                                                        theme::white(),
+                                                        h,
+                                                    );
+                                                    lerp_rgba(inactive_fg, theme::neon(), a)
+                                                };
+
+                                                let mut btn = btn
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .w(px(size_px))
+                                                    .h(px(size_px))
+                                                    .rounded(px(lerp_clamped(6.0, 7.0, p)))
+                                                    .bg(bg);
+
+                                                if danger && h > 0.04 {
+                                                    btn = btn.shadow(vec![motion::danger_glow(
+                                                        0.45 * h,
+                                                        lerp_clamped(2.0, 10.0, h),
+                                                    )]);
+                                                } else if !danger && a * 0.8 + h * 0.4 > 0.08 && a > 0.05 {
+                                                    btn = btn.shadow(vec![motion::neon_glow(
+                                                        0.28 * a + 0.16 * a * h,
+                                                        lerp_clamped(4.0, 10.0, (a + h) * 0.5),
+                                                        0.0,
+                                                    )]);
+                                                }
+
+                                                btn.child(
+                                                    div().flex().items_center().justify_center().with_spring(
+                                                        spr_rot,
+                                                        SpringAnimation::new(BUTTON_SPRING).to(rotate_rad),
+                                                        move |rot_wrap, angle| {
+                                                            rot_wrap.child(
+                                                                svg()
+                                                                    .path(icon_path)
+                                                                    .w(px(icon_size))
+                                                                    .h(px(icon_size))
+                                                                    .text_color(icon_color)
+                                                                    .with_transformation(
+                                                                        Transformation::rotate(
+                                                                            Radians(angle),
+                                                                        ),
+                                                                    ),
+                                                            )
+                                                        },
+                                                    ),
+                                                )
+                                            },
+                                        ),
+                                    )
+                                },
+                            ),
+                        )
+                    },
+                ),
+            )
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -377,197 +588,80 @@ impl DashboardView {
                     .flex()
                     .items_center()
                     .gap(px(2.0))
-                    .child(
-                        div()
-                            .id("btn-pin")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded(px(6.0))
-                            .cursor(CursorStyle::PointingHand)
-                            .bg(if always_on_top {
-                                theme::neon_alpha(0x1A)
+                    .child(self.title_icon_button(
+                        "btn-pin",
+                        if always_on_top {
+                            "icons/pin.svg"
+                        } else {
+                            "icons/pin-off.svg"
+                        },
+                        12.0,
+                        always_on_top,
+                        false,
+                        if always_on_top { 0.0 } else { -0.35 },
+                        |this, window, cx| {
+                            this.toggle_topmost(window, cx);
+                        },
+                        cx,
+                    ))
+                    .child(self.title_icon_button(
+                        "btn-settings",
+                        "icons/settings.svg",
+                        14.0,
+                        settings_open,
+                        false,
+                        if settings_open { FRAC_PI_2 } else { 0.0 },
+                        |this, _window, cx| {
+                            this.view = if this.view == ViewMode::Settings {
+                                ViewMode::Displays
                             } else {
-                                gpui::transparent_black().into()
-                            })
-                            .text_color(if always_on_top {
-                                theme::neon()
-                            } else {
-                                theme::text_subtle()
-                            })
-                            .hover(|style| {
-                                style
-                                    .bg(if always_on_top {
-                                        theme::neon_alpha(0x28)
-                                    } else {
-                                        theme::white_alpha(0x1A)
-                                    })
-                                    .text_color(if always_on_top {
-                                        theme::neon()
-                                    } else {
-                                        theme::white()
-                                    })
-                            })
-                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                                this.set_hovered_btn("pin", *hovered, cx);
-                            }))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_topmost(window, cx);
-                            }))
-                            .child(
-                                svg()
-                                    .path(if always_on_top {
-                                        "icons/pin.svg"
-                                    } else {
-                                        "icons/pin-off.svg"
-                                    })
-                                    .w(px(12.0))
-                                    .h(px(12.0))
-                                    .text_color(if always_on_top {
-                                        theme::neon()
-                                    } else if self.hovered_btn == Some("pin") {
-                                        theme::white()
-                                    } else {
-                                        theme::text_subtle()
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("btn-settings")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded(px(6.0))
-                            .cursor(CursorStyle::PointingHand)
-                            .bg(if settings_open {
-                                theme::neon_alpha(0x1A)
-                            } else {
-                                gpui::transparent_black().into()
-                            })
-                            .text_color(if settings_open {
-                                theme::neon()
-                            } else {
-                                theme::text_subtle()
-                            })
-                            .hover(|style| {
-                                style
-                                    .bg(if settings_open {
-                                        theme::neon_alpha(0x28)
-                                    } else {
-                                        theme::white_alpha(0x1A)
-                                    })
-                                    .text_color(if settings_open {
-                                        theme::neon()
-                                    } else {
-                                        theme::white()
-                                    })
-                            })
-                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                                this.set_hovered_btn("settings", *hovered, cx);
-                            }))
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.view = if this.view == ViewMode::Settings {
-                                    ViewMode::Displays
-                                } else {
-                                    ViewMode::Settings
-                                };
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/settings.svg")
-                                    .w(px(14.0))
-                                    .h(px(14.0))
-                                    .text_color(if settings_open {
-                                        theme::neon()
-                                    } else if self.hovered_btn == Some("settings") {
-                                        theme::white()
-                                    } else {
-                                        theme::text_subtle()
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("btn-minimize")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded(px(6.0))
-                            .cursor(CursorStyle::PointingHand)
-                            .text_color(theme::text_subtle())
-                            .hover(|style| style.bg(theme::white_alpha(0x1A)).text_color(theme::white()))
-                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                                this.set_hovered_btn("minimize", *hovered, cx);
-                            }))
-                            .on_click(|_, window, _| {
-                                window.minimize_window();
-                            })
-                            .child(
-                                svg()
-                                    .path("icons/minus.svg")
-                                    .w(px(14.0))
-                                    .h(px(14.0))
-                                    .text_color(if self.hovered_btn == Some("minimize") {
-                                        theme::white()
-                                    } else {
-                                        theme::text_subtle()
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("btn-close")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded(px(6.0))
-                            .cursor(CursorStyle::PointingHand)
-                            .text_color(theme::text_subtle())
-                            .hover(|style| style.bg(theme::danger_red()).text_color(theme::white()))
-                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                                this.set_hovered_btn("close", *hovered, cx);
-                            }))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(hwnd) = win32_window::hwnd_from_window(window) {
-                                    if let Some((x, y)) = win32_window::outer_position(hwnd) {
-                                        this.controller.store_window_position(x, y);
-                                    }
+                                ViewMode::Settings
+                            };
+                            this.view_gen = this.view_gen.wrapping_add(1);
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .child(self.title_icon_button(
+                        "btn-minimize",
+                        "icons/minus.svg",
+                        14.0,
+                        false,
+                        false,
+                        0.0,
+                        |_this, window, _cx| {
+                            window.minimize_window();
+                        },
+                        cx,
+                    ))
+                    .child(self.title_icon_button(
+                        "btn-close",
+                        "icons/x.svg",
+                        14.0,
+                        false,
+                        true,
+                        0.0,
+                        |this, window, cx| {
+                            if let Some(hwnd) = win32_window::hwnd_from_window(window) {
+                                if let Some((x, y)) = win32_window::outer_position(hwnd) {
+                                    this.controller.store_window_position(x, y);
                                 }
-                                this.controller.save_now();
-                                this.controller.overlay.set_dashboard(0);
-                                let minimize_to_tray = this.controller.config().minimize_to_tray;
-                                if cx.has_global::<WindowRegistry>() {
-                                    let reg = cx.global_mut::<WindowRegistry>();
-                                    reg.dashboard = None;
-                                    reg.dashboard_hwnd = None;
-                                }
-                                window.remove_window();
-                                if !minimize_to_tray {
-                                    cx.quit();
-                                }
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/x.svg")
-                                    .w(px(14.0))
-                                    .h(px(14.0))
-                                    .text_color(if self.hovered_btn == Some("close") {
-                                        theme::white()
-                                    } else {
-                                        theme::text_subtle()
-                                    }),
-                            ),
-                    ),
+                            }
+                            this.controller.save_now();
+                            this.controller.overlay.set_dashboard(0);
+                            let minimize_to_tray = this.controller.config().minimize_to_tray;
+                            if cx.has_global::<WindowRegistry>() {
+                                let reg = cx.global_mut::<WindowRegistry>();
+                                reg.dashboard = None;
+                                reg.dashboard_hwnd = None;
+                            }
+                            window.remove_window();
+                            if !minimize_to_tray {
+                                cx.quit();
+                            }
+                        },
+                        cx,
+                    )),
             )
     }
 
@@ -576,118 +670,129 @@ impl DashboardView {
         monitor_name: &str,
         dim: i32,
         tint_hex: &str,
-    ) -> impl IntoElement {
-        let alpha = ((dim as f32 / 100.0) * 0.92).clamp(0.0, 0.92);
+    ) -> impl IntoElement + use<> {
+        let target_alpha = ((dim as f32 / 100.0) * 0.92).clamp(0.0, 0.92);
         let preview = self.previews.get(monitor_name).cloned();
         let has_live = preview.is_some();
+        let tint_owned = tint_hex.to_string();
+        let spr_id = ElementId::Name(SharedString::from(format!("preview-dim-{monitor_name}")));
 
         div()
             .relative()
             .w(px(160.0))
             .h(px(80.0))
             .mx_auto()
-            .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(if dim > 0 {
-                theme::neon_alpha(0x73)
-            } else {
-                theme::border_subtle()
-            })
-            .bg(theme::bg_preview())
-            .child(
-                // Stylized wallpaper fallback when no live capture has arrived yet.
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(rgb(0x0A1018))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(10.0))
-                            .top(px(10.0))
-                            .w(px(44.0))
-                            .h(px(16.0))
-                            .rounded(px(2.0))
-                            .bg(theme::neon_alpha(0xD8)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .right(px(10.0))
-                            .top(px(8.0))
-                            .w(px(64.0))
-                            .h(px(28.0))
-                            .rounded(px(2.0))
-                            .border_1()
-                            .border_color(theme::white_alpha(0x1A))
-                            .bg(theme::white_alpha(0x0F)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(10.0))
-                            .top(px(38.0))
-                            .w(px(48.0))
-                            .h(px(3.0))
-                            .rounded_full()
-                            .bg(theme::white_alpha(0x26)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(10.0))
-                            .top(px(45.0))
-                            .w(px(32.0))
-                            .h(px(3.0))
-                            .rounded_full()
-                            .bg(theme::white_alpha(0x1A)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(6.0))
-                            .bg(gpui::rgba(0x000000B3)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(1.5))
-                            .left(px(8.0))
-                            .w(px(20.0))
-                            .h(px(2.0))
-                            .rounded_full()
-                            .bg(theme::neon_alpha(0x80)),
-                    ),
-            )
-            .when_some(preview, |el, image| {
-                el.child(
-                    img(ImageSource::Render(image))
-                        .absolute()
-                        .inset_0()
-                        .w_full()
-                        .h_full()
-                        .object_fit(gpui::ObjectFit::Cover),
-                )
-            })
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(theme::hex_rgba(tint_hex, alpha)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(4.0))
-                    .right(px(6.0))
-                    .text_size(px(7.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme::white_alpha(0x40))
-                    .child(if has_live { "LIVE" } else { "PREVIEW" }),
+            .with_spring(
+                spr_id,
+                SpringAnimation::new(SLIDER_SPRING).to(target_alpha),
+                move |box_el, raw_alpha| {
+                    let alpha = raw_alpha.clamp(0.0, 0.92);
+                    let border_t = (alpha / 0.12).clamp(0.0, 1.0);
+                    box_el
+                        .overflow_hidden()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(lerp_rgba(
+                            theme::border_subtle(),
+                            theme::neon_alpha(0x73),
+                            border_t,
+                        ))
+                        .bg(theme::bg_preview())
+                        .child(
+                            // Stylized wallpaper fallback when no live capture has arrived yet.
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(rgb(0x0A1018))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(10.0))
+                                        .top(px(10.0))
+                                        .w(px(44.0))
+                                        .h(px(16.0))
+                                        .rounded(px(2.0))
+                                        .bg(theme::neon_alpha(0xD8)),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .right(px(10.0))
+                                        .top(px(8.0))
+                                        .w(px(64.0))
+                                        .h(px(28.0))
+                                        .rounded(px(2.0))
+                                        .border_1()
+                                        .border_color(theme::white_alpha(0x1A))
+                                        .bg(theme::white_alpha(0x0F)),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(10.0))
+                                        .top(px(38.0))
+                                        .w(px(48.0))
+                                        .h(px(3.0))
+                                        .rounded_full()
+                                        .bg(theme::white_alpha(0x26)),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(10.0))
+                                        .top(px(45.0))
+                                        .w(px(32.0))
+                                        .h(px(3.0))
+                                        .rounded_full()
+                                        .bg(theme::white_alpha(0x1A)),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .bottom_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(6.0))
+                                        .bg(gpui::rgba(0x000000B3)),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .bottom(px(1.5))
+                                        .left(px(8.0))
+                                        .w(px(20.0))
+                                        .h(px(2.0))
+                                        .rounded_full()
+                                        .bg(theme::neon_alpha(0x80)),
+                                ),
+                        )
+                        .when_some(preview, |el, image| {
+                            el.child(
+                                img(ImageSource::Render(image))
+                                    .absolute()
+                                    .inset_0()
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            )
+                        })
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(theme::hex_rgba(&tint_owned, alpha)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(4.0))
+                                .right(px(6.0))
+                                .text_size(px(7.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme::white_alpha(0x40))
+                                .child(if has_live { "LIVE" } else { "PREVIEW" }),
+                        )
+                },
             )
     }
 
@@ -718,206 +823,331 @@ impl DashboardView {
         let slider = self.monitor_sliders.get(&monitor.name).cloned();
 
         let card_id = SharedString::from(format!("card-{}", monitor.name));
+        let card_hover_id = card_id.clone();
+        let card_spr_id = ElementId::Name(SharedString::from(format!("card-spr-{}", monitor.name)));
+        let card_hovered = self.is_hovered(card_id.as_ref());
         let monitor_name = monitor.name.clone();
+        let preview_el = self.render_monitor_preview(&monitor.name, dim, tint_hex);
+
+        let preset_els: Vec<_> = presets
+            .into_iter()
+            .map(|preset| {
+                let selected = dim == preset;
+                let label = if preset == 0 {
+                    "OFF".to_string()
+                } else if preset == max_limit && preset != 75 {
+                    "MAX".to_string()
+                } else {
+                    format!("{preset}%")
+                };
+                let name = monitor_name.clone();
+                let pid = SharedString::from(format!("preset-{name}-{preset}"));
+                let pid_hover = pid.clone();
+                let pid_down = pid.clone();
+                let pid_up = pid.clone();
+                let pid_out = pid.clone();
+                let spr_sel = ElementId::Name(SharedString::from(format!("{pid}-sel")));
+                let spr_hov = ElementId::Name(SharedString::from(format!("{pid}-hov")));
+                let spr_prs = ElementId::Name(SharedString::from(format!("{pid}-prs")));
+                let sel_target = if selected { 1.0_f32 } else { 0.0_f32 };
+                let hov_target = if self.is_hovered(pid.as_ref()) {
+                    1.0_f32
+                } else {
+                    0.0_f32
+                };
+                let prs_target = if self.is_pressed(pid.as_ref()) {
+                    1.0_f32
+                } else {
+                    0.0_f32
+                };
+
+                div()
+                    .id(pid)
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .h(px(18.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                        this.set_hovered(pid_hover.clone(), *hovered, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            this.set_pressed(pid_down.clone(), true, cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            this.set_pressed(pid_up.clone(), false, cx);
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            this.set_pressed(pid_out.clone(), false, cx);
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.controller.set_monitor_dim(&name, preset);
+                        this.sync_from_controller(window, cx);
+                    }))
+                    .child(
+                        div().size_full().with_spring(
+                            spr_sel,
+                            SpringAnimation::new(BUTTON_SPRING).to(sel_target),
+                            move |sel_wrap, raw_s| {
+                                let s = raw_s.clamp(0.0, 1.0);
+                                sel_wrap.flex().items_center().justify_center().child(
+                                    div().size_full().with_spring(
+                                        spr_hov,
+                                        SpringAnimation::new(BUTTON_SPRING).to(hov_target),
+                                        move |hov_wrap, raw_h| {
+                                            let h = raw_h.clamp(0.0, 1.0);
+                                            hov_wrap.flex().items_center().justify_center().child(
+                                                div().with_spring(
+                                                    spr_prs,
+                                                    SpringAnimation::new(PRESS_SPRING)
+                                                        .to(prs_target),
+                                                    move |pill, raw_p| {
+                                                        let p = raw_p.clamp(0.0, 1.0);
+                                                        let idle_border = lerp_rgba(
+                                                            theme::border_subtle(),
+                                                            theme::neon_alpha(0x88),
+                                                            h,
+                                                        );
+                                                        let border_col = lerp_rgba(
+                                                            idle_border,
+                                                            theme::neon(),
+                                                            s,
+                                                        );
+                                                        let idle_bg = lerp_rgba(
+                                                            theme::bg_surface_alt(),
+                                                            theme::neon_alpha(0x16),
+                                                            h,
+                                                        );
+                                                        let bg = lerp_rgba(
+                                                            lerp_rgba(idle_bg, theme::neon(), s),
+                                                            theme::neon_hover(),
+                                                            p * s * 0.5,
+                                                        );
+                                                        let idle_fg = lerp_rgba(
+                                                            theme::text_muted(),
+                                                            theme::neon(),
+                                                            h,
+                                                        );
+                                                        let fg = lerp_rgba(
+                                                            idle_fg,
+                                                            theme::bg_black(),
+                                                            s,
+                                                        );
+
+                                                        let mut pill = pill
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .w_full()
+                                                            .h(px(lerp_clamped(18.0, 15.5, p)))
+                                                            .rounded(px(4.0))
+                                                            .border_1()
+                                                            .border_color(border_col)
+                                                            .bg(bg)
+                                                            .text_size(px(7.5))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(fg);
+                                                        if s > 0.05 || h > 0.2 {
+                                                            let ga = 0.30 * s + 0.14 * h * (1.0 - s);
+                                                            pill = pill.shadow(vec![
+                                                                motion::neon_glow(
+                                                                    ga,
+                                                                    lerp_clamped(
+                                                                        3.0,
+                                                                        8.0,
+                                                                        (s + h * 0.5).clamp(0.0, 1.0),
+                                                                    ),
+                                                                    0.0,
+                                                                ),
+                                                            ]);
+                                                        }
+                                                        pill.child(label)
+                                                    },
+                                                ),
+                                            )
+                                        },
+                                    ),
+                                )
+                            },
+                        ),
+                    )
+            })
+            .collect();
+
+        let monitor_index = monitor.index;
+        let is_primary = monitor.is_primary;
+        let model_name = monitor.model_name.clone();
+        let meta_line = format!(
+            "{} × {} @ {}Hz · ({}, {})",
+            monitor.width, monitor.height, monitor.refresh_rate, monitor.x, monitor.y
+        );
 
         div()
             .id(card_id)
-            .flex()
-            .flex_col()
             .flex_shrink_0()
             .w(px(245.0))
             .h(px(250.0))
-            .p(px(12.0))
-            .rounded(px(18.0))
-            .bg(theme::bg_card())
-            .border_1()
-            .border_color(theme::border_main())
-            .hover(|style| style.border_color(theme::neon_alpha(0x99)))
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                this.set_hovered(card_hover_id.clone(), *hovered, cx);
+            }))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .text_color(theme::white())
-                            .child(format!("Display {}", monitor.index)),
-                    )
-                    .child(
-                        div()
+                div().size_full().with_spring(
+                    card_spr_id,
+                    SpringAnimation::new(CARD_SPRING).to(if card_hovered { 1.0_f32 } else { 0.0_f32 }),
+                    move |card, raw_h| {
+                        let h = raw_h.clamp(0.0, 1.0);
+                        let mut card = card
                             .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .px(px(6.0))
-                                    .py(px(1.5))
-                                    .rounded(px(5.0))
-                                    .border_1()
-                                    .border_color(if monitor.is_primary {
-                                        theme::neon_alpha(0x66)
-                                    } else {
-                                        theme::border_main()
-                                    })
-                                    .bg(if monitor.is_primary {
-                                        theme::neon_alpha(0x1F)
-                                    } else {
-                                        theme::bg_surface_alt()
-                                    })
-                                    .text_size(px(7.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(if monitor.is_primary {
-                                        theme::neon()
-                                    } else {
-                                        theme::text_muted()
-                                    })
-                                    .child(if monitor.is_primary {
-                                        "PRIMARY"
-                                    } else {
-                                        "DISPLAY"
-                                    }),
-                            )
-                            .child(
-                                svg()
-                                    .path("icons/monitor.svg")
-                                    .w(px(12.0))
-                                    .h(px(12.0))
-                                    .text_color(if active {
-                                        theme::neon()
-                                    } else {
-                                        theme::text_dim()
-                                    }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .mt(px(3.0))
-                    .truncate()
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::neon())
-                    .child(monitor.model_name.clone()),
-            )
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(9.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme::text_muted())
-                    .child(format!(
-                        "{} × {} @ {}Hz · ({}, {})",
-                        monitor.width, monitor.height, monitor.refresh_rate, monitor.x, monitor.y
-                    )),
-            )
-            .child(
-                div()
-                    .mt(px(10.0))
-                    .child(self.render_monitor_preview(&monitor.name, dim, tint_hex)),
-            )
-            .child(
-                div()
-                    .mt_auto()
-                    .flex()
-                    .items_end()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(26.0))
-                                    .line_height(px(26.0))
-                                    .font_weight(FontWeight::EXTRA_BOLD)
-                                    .text_color(if active {
-                                        theme::neon()
-                                    } else {
-                                        theme::text_muted()
-                                    })
-                                    .child(format!("{dim}")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(theme::text_muted())
-                                    .child("%"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pb(px(2.0))
-                            .text_size(px(7.5))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(if active {
-                                theme::neon_alpha(0xB3)
-                            } else {
-                                theme::text_dim()
-                            })
-                            .child(if active { "DIMMED" } else { "FULL BRIGHT" }),
-                    ),
-            )
-            .when_some(slider, |el, slider| el.child(div().mt(px(2.0)).child(slider)))
-            .child(
-                div().mt(px(6.0)).flex().gap(px(4.0)).children(
-                    presets.into_iter().map(|preset| {
-                        let selected = dim == preset;
-                        let label = if preset == 0 {
-                            "OFF".to_string()
-                        } else if preset == max_limit && preset != 75 {
-                            "MAX".to_string()
-                        } else {
-                            format!("{preset}%")
-                        };
-                        let name = monitor_name.clone();
-                        let pid = SharedString::from(format!("preset-{name}-{preset}"));
-                        div()
-                            .id(pid)
-                            .flex()
-                            .flex_1()
-                            .items_center()
-                            .justify_center()
-                            .h(px(18.0))
-                            .rounded(px(4.0))
+                            .flex_col()
+                            .size_full()
+                            .p(px(12.0))
+                            .rounded(px(18.0))
+                            .bg(lerp_rgba(theme::bg_card(), rgb(0x070B09), h * 0.65))
                             .border_1()
-                            .cursor(CursorStyle::PointingHand)
-                            .border_color(if selected {
-                                theme::neon()
-                            } else {
-                                theme::border_subtle()
-                            })
-                            .bg(if selected {
-                                theme::neon()
-                            } else {
-                                theme::bg_surface_alt()
-                            })
-                            .text_size(px(7.5))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(if selected {
-                                theme::bg_black()
-                            } else {
-                                theme::text_muted()
-                            })
-                            .hover(|style| {
-                                if selected {
-                                    style
-                                } else {
-                                    style
-                                        .border_color(theme::neon_alpha(0x66))
-                                        .text_color(theme::neon())
-                                }
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.controller.set_monitor_dim(&name, preset);
-                                this.sync_from_controller(window, cx);
-                            }))
-                            .child(label)
-                    }),
+                            .border_color(lerp_rgba(
+                                theme::border_main(),
+                                theme::neon_alpha(0x99),
+                                h,
+                            ));
+                        if h > 0.03 {
+                            card = card.shadow(vec![motion::neon_glow(
+                                0.16 * h,
+                                lerp_clamped(0.0, 14.0, h),
+                                0.0,
+                            )]);
+                        }
+
+                        card.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::EXTRA_BOLD)
+                                        .text_color(theme::white())
+                                        .child(format!("Display {monitor_index}")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.5))
+                                                .rounded(px(5.0))
+                                                .border_1()
+                                                .border_color(if is_primary {
+                                                    theme::neon_alpha(0x66)
+                                                } else {
+                                                    theme::border_main()
+                                                })
+                                                .bg(if is_primary {
+                                                    theme::neon_alpha(0x1F)
+                                                } else {
+                                                    theme::bg_surface_alt()
+                                                })
+                                                .text_size(px(7.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(if is_primary {
+                                                    theme::neon()
+                                                } else {
+                                                    theme::text_muted()
+                                                })
+                                                .child(if is_primary { "PRIMARY" } else { "DISPLAY" }),
+                                        )
+                                        .child(
+                                            svg()
+                                                .path("icons/monitor.svg")
+                                                .w(px(12.0))
+                                                .h(px(12.0))
+                                                .text_color(if active {
+                                                    theme::neon()
+                                                } else {
+                                                    theme::text_dim()
+                                                }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .mt(px(3.0))
+                                .truncate()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::neon())
+                                .child(model_name),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(9.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::text_muted())
+                                .child(meta_line),
+                        )
+                        .child(div().mt(px(10.0)).child(preview_el))
+                        .child(
+                            div()
+                                .mt_auto()
+                                .flex()
+                                .items_end()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_baseline()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(26.0))
+                                                .line_height(px(26.0))
+                                                .font_weight(FontWeight::EXTRA_BOLD)
+                                                .text_color(if active {
+                                                    theme::neon()
+                                                } else {
+                                                    theme::text_muted()
+                                                })
+                                                .child(format!("{dim}")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(theme::text_muted())
+                                                .child("%"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .pb(px(2.0))
+                                        .text_size(px(7.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(if active {
+                                            theme::neon_alpha(0xB3)
+                                        } else {
+                                            theme::text_dim()
+                                        })
+                                        .child(if active { "DIMMED" } else { "FULL BRIGHT" }),
+                                ),
+                        )
+                        .when_some(slider, |el, slider| el.child(div().mt(px(2.0)).child(slider)))
+                        .child(div().mt(px(6.0)).flex().gap(px(4.0)).children(preset_els))
+                    },
                 ),
             )
     }
@@ -926,6 +1156,14 @@ impl DashboardView {
         let count = self.snapshot.monitors.len();
         let max_limit = self.snapshot.config.max_dim_limit;
         let master = self.snapshot.config.master_dimmer.min(max_limit);
+
+        let refresh_hovered = self.refreshing || self.is_hovered("btn-refresh");
+        let refresh_pressed = self.is_pressed("btn-refresh");
+        let refresh_angle = self.refresh_spins as f32 * TAU;
+
+        let scan_hovered = self.is_hovered("btn-scan-empty");
+        let scan_pressed = self.is_pressed("btn-scan-empty");
+        let view_anim_id = SharedString::from(format!("view-displays-{}", self.view_gen));
 
         div()
             .flex()
@@ -975,34 +1213,102 @@ impl DashboardView {
                             .justify_center()
                             .w(px(24.0))
                             .h(px(24.0))
-                            .rounded(px(6.0))
                             .cursor(CursorStyle::PointingHand)
-                            .text_color(if self.refreshing {
-                                theme::neon()
-                            } else {
-                                theme::text_muted()
-                            })
-                            .hover(|style| {
-                                style.bg(theme::white_alpha(0x0D)).text_color(theme::neon())
-                            })
                             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                                this.set_hovered_btn("refresh", *hovered, cx);
+                                this.set_hovered("btn-refresh", *hovered, cx);
                             }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _window, cx| {
+                                    this.set_pressed("btn-refresh", true, cx);
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _window, cx| {
+                                    this.set_pressed("btn-refresh", false, cx);
+                                }),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _window, cx| {
+                                    this.set_pressed("btn-refresh", false, cx);
+                                }),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.refresh_monitors(window, cx);
                             }))
                             .child(
-                                svg()
-                                    .path("icons/refresh.svg")
-                                    .w(px(12.0))
-                                    .h(px(12.0))
-                                    .text_color(
-                                        if self.refreshing || self.hovered_btn == Some("refresh") {
-                                            theme::neon()
-                                        } else {
-                                            theme::text_muted()
-                                        },
-                                    ),
+                                div().with_spring(
+                                    "btn-refresh-hover",
+                                    SpringAnimation::new(BUTTON_SPRING)
+                                        .to(if refresh_hovered { 1.0_f32 } else { 0.0_f32 }),
+                                    move |hw, raw_h| {
+                                        let h = raw_h.clamp(0.0, 1.0);
+                                        hw.child(
+                                            div().with_spring(
+                                                "btn-refresh-press",
+                                                SpringAnimation::new(PRESS_SPRING).to(
+                                                    if refresh_pressed { 1.0_f32 } else { 0.0_f32 },
+                                                ),
+                                                move |btn, raw_p| {
+                                                    let p = raw_p.clamp(0.0, 1.0);
+                                                    let sz = lerp_clamped(24.0, 21.0, p);
+                                                    let mut btn = btn
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .w(px(sz))
+                                                        .h(px(sz))
+                                                        .rounded(px(6.0))
+                                                        .bg(lerp_rgba(
+                                                            theme::white_alpha(0x00),
+                                                            theme::white_alpha(0x12),
+                                                            h,
+                                                        ));
+                                                    if h > 0.08 {
+                                                        btn = btn.shadow(vec![motion::neon_glow(
+                                                            0.18 * h,
+                                                            lerp_clamped(2.0, 8.0, h),
+                                                            0.0,
+                                                        )]);
+                                                    }
+                                                    btn.child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .with_spring(
+                                                                "btn-refresh-spin",
+                                                                SpringAnimation::new(SPIN_SPRING)
+                                                                    .to(refresh_angle),
+                                                                move |spin, angle| {
+                                                                    spin.child(
+                                                                        svg()
+                                                                            .path(
+                                                                                "icons/refresh.svg",
+                                                                            )
+                                                                            .w(px(12.0))
+                                                                            .h(px(12.0))
+                                                                            .text_color(lerp_rgba(
+                                                                                theme::text_muted(),
+                                                                                theme::neon(),
+                                                                                h,
+                                                                            ))
+                                                                            .with_transformation(
+                                                                                Transformation::rotate(
+                                                                                    Radians(angle),
+                                                                                ),
+                                                                            ),
+                                                                    )
+                                                                },
+                                                            ),
+                                                    )
+                                                },
+                                            ),
+                                        )
+                                    },
+                                ),
                             ),
                     ),
             )
@@ -1037,19 +1343,76 @@ impl DashboardView {
                         div()
                             .id("btn-scan-empty")
                             .mt(px(12.0))
-                            .px(px(12.0))
-                            .py(px(6.0))
-                            .rounded(px(8.0))
-                            .bg(theme::neon())
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme::bg_black())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(28.0))
                             .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.bg(theme::neon_hover()))
+                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                                this.set_hovered("btn-scan-empty", *hovered, cx);
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _window, cx| {
+                                    this.set_pressed("btn-scan-empty", true, cx);
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _window, cx| {
+                                    this.set_pressed("btn-scan-empty", false, cx);
+                                }),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _window, cx| {
+                                    this.set_pressed("btn-scan-empty", false, cx);
+                                }),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.refresh_monitors(window, cx);
                             }))
-                            .child("Scan displays"),
+                            .child(
+                                div().with_spring(
+                                    "btn-scan-hover",
+                                    SpringAnimation::new(BUTTON_SPRING)
+                                        .to(if scan_hovered { 1.0_f32 } else { 0.0_f32 }),
+                                    move |hw, raw_h| {
+                                        let h = raw_h.clamp(0.0, 1.0);
+                                        hw.child(
+                                            div().with_spring(
+                                                "btn-scan-press",
+                                                SpringAnimation::new(PRESS_SPRING).to(
+                                                    if scan_pressed { 1.0_f32 } else { 0.0_f32 },
+                                                ),
+                                                move |btn, raw_p| {
+                                                    let p = raw_p.clamp(0.0, 1.0);
+                                                    btn.px(px(lerp_clamped(12.0, 14.5, h) - 1.5 * p))
+                                                        .h(px(lerp_clamped(28.0, 25.0, p)))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .rounded(px(8.0))
+                                                        .bg(lerp_rgba(
+                                                            theme::neon(),
+                                                            theme::neon_hover(),
+                                                            (h * 0.65 + p * 0.35).clamp(0.0, 1.0),
+                                                        ))
+                                                        .text_size(px(10.0))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(theme::bg_black())
+                                                        .shadow(vec![motion::neon_glow(
+                                                            lerp_clamped(0.22, 0.55, h),
+                                                            lerp_clamped(6.0, 14.0, h),
+                                                            0.0,
+                                                        )])
+                                                        .child("Scan displays")
+                                                },
+                                            ),
+                                        )
+                                    },
+                                ),
+                            ),
                     )
                     .into_any_element()
             } else {
@@ -1100,29 +1463,69 @@ impl DashboardView {
                     )
                     .child(div().flex_1().min_w_0().child(self.master_slider.clone())),
             )
+            .with_animation(
+                view_anim_id,
+                Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t).mt(px(8.0 * (1.0 - t))),
+            )
     }
 
     fn render_setting_row(
+        &self,
         id: &'static str,
         label: &'static str,
         checked: bool,
         on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let hovered = self.is_hovered(id);
+        let pressed = self.is_pressed(id);
+        let row_id = SharedString::from(format!("row-{id}"));
+        let row_spr = ElementId::Name(SharedString::from(format!("row-spr-{id}")));
+        let switch_el = render_switch(
+            id,
+            checked,
+            hovered,
+            pressed,
+            cx.listener(move |this, is_hovered: &bool, _window, cx| {
+                this.set_hovered(id, *is_hovered, cx);
+            }),
+            cx.listener(move |this, is_pressed: &bool, _window, cx| {
+                this.set_pressed(id, *is_pressed, cx);
+            }),
+            on_toggle,
+        );
+
         div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .py(px(8.0))
-            .child(
-                div()
-                    .min_w_0()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::white())
-                    .child(label),
+            .id(row_id)
+            .rounded(px(8.0))
+            .with_spring(
+                row_spr,
+                SpringAnimation::new(BUTTON_SPRING).to(if hovered { 1.0_f32 } else { 0.0_f32 }),
+                move |row, raw_h| {
+                    let h = raw_h.clamp(0.0, 1.0);
+                    row.flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .px(px(4.0))
+                        .py(px(8.0))
+                        .bg(lerp_rgba(
+                            theme::white_alpha(0x00),
+                            theme::white_alpha(0x06),
+                            h,
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(lerp_rgba(theme::text_light(), theme::white(), h))
+                                .child(label),
+                        )
+                        .child(switch_el)
+                },
             )
-            .child(render_switch(id, checked, on_toggle))
     }
 
     fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1135,6 +1538,180 @@ impl DashboardView {
         let c_tray = Arc::clone(&self.controller);
         let c_start = Arc::clone(&self.controller);
         let c_top = Arc::clone(&self.controller);
+
+        let reset_hovered = self.is_hovered("btn-reset-dims");
+        let reset_pressed = self.is_pressed("btn-reset-dims");
+        let reset_angle = -(self.reset_spins as f32) * TAU;
+        let author_hovered = self.is_hovered("link-author");
+        let github_hovered = self.is_hovered("link-github");
+        let view_anim_id = SharedString::from(format!("view-settings-{}", self.view_gen));
+
+        let tint_els: Vec<_> = TINTS
+            .iter()
+            .map(|tint| {
+                let selected = cfg.overlay_color.eq_ignore_ascii_case(tint.hex);
+                let hex = tint.hex;
+                let tid = SharedString::from(format!("tint-{}", tint.label));
+                let tid_hov = tid.clone();
+                let tid_down = tid.clone();
+                let tid_up = tid.clone();
+                let tid_out = tid.clone();
+                let spr_sel = ElementId::Name(SharedString::from(format!("{tid}-sel")));
+                let spr_hov = ElementId::Name(SharedString::from(format!("{tid}-hov")));
+                let spr_prs = ElementId::Name(SharedString::from(format!("{tid}-prs")));
+                let sel_target = if selected { 1.0_f32 } else { 0.0_f32 };
+                let hov_target = if self.is_hovered(tid.as_ref()) {
+                    1.0_f32
+                } else {
+                    0.0_f32
+                };
+                let prs_target = if self.is_pressed(tid.as_ref()) {
+                    1.0_f32
+                } else {
+                    0.0_f32
+                };
+                let label = tint.label;
+                let swatch_color = theme::hex_rgba(tint.hex, 1.0);
+
+                div()
+                    .id(tid)
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .h(px(38.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                        this.set_hovered(tid_hov.clone(), *hovered, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            this.set_pressed(tid_down.clone(), true, cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            this.set_pressed(tid_up.clone(), false, cx);
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            this.set_pressed(tid_out.clone(), false, cx);
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.controller.set_overlay_color(hex);
+                        this.sync_from_controller(window, cx);
+                    }))
+                    .child(
+                        div().size_full().with_spring(
+                            spr_sel,
+                            SpringAnimation::new(CARD_SPRING).to(sel_target),
+                            move |sw, raw_s| {
+                                let s = raw_s.clamp(0.0, 1.0);
+                                sw.flex().items_center().justify_center().child(
+                                    div().size_full().with_spring(
+                                        spr_hov,
+                                        SpringAnimation::new(BUTTON_SPRING).to(hov_target),
+                                        move |hw, raw_h| {
+                                            let h = raw_h.clamp(0.0, 1.0);
+                                            hw.flex().items_center().justify_center().child(
+                                                div().with_spring(
+                                                    spr_prs,
+                                                    SpringAnimation::new(PRESS_SPRING)
+                                                        .to(prs_target),
+                                                    move |card, raw_p| {
+                                                        let p = raw_p.clamp(0.0, 1.0);
+                                                        let idle_border = lerp_rgba(
+                                                            theme::white_alpha(0x14),
+                                                            theme::white_alpha(0x40),
+                                                            h,
+                                                        );
+                                                        let border_col = lerp_rgba(
+                                                            idle_border,
+                                                            theme::neon_alpha(0x99),
+                                                            s,
+                                                        );
+                                                        let idle_bg = lerp_rgba(
+                                                            theme::white_alpha(0x05),
+                                                            theme::white_alpha(0x0D),
+                                                            h,
+                                                        );
+                                                        let bg = lerp_rgba(
+                                                            idle_bg,
+                                                            theme::neon_alpha(0x1C),
+                                                            s,
+                                                        );
+                                                        let dot_sz = lerp_clamped(
+                                                            12.0,
+                                                            14.5,
+                                                            (s * 0.65 + h * 0.35 - p * 0.4)
+                                                                .clamp(0.0, 1.0),
+                                                        );
+                                                        let label_fg = lerp_rgba(
+                                                            lerp_rgba(
+                                                                theme::text_muted(),
+                                                                theme::text_light(),
+                                                                h,
+                                                            ),
+                                                            theme::neon(),
+                                                            s,
+                                                        );
+
+                                                        let mut card = card
+                                                            .flex()
+                                                            .flex_col()
+                                                            .w_full()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .h(px(lerp_clamped(38.0, 34.0, p)))
+                                                            .gap(px(3.0))
+                                                            .rounded(px(8.0))
+                                                            .border_1()
+                                                            .border_color(border_col)
+                                                            .bg(bg);
+                                                        if s > 0.05 {
+                                                            card = card.shadow(vec![
+                                                                motion::neon_glow(
+                                                                    0.20 * s,
+                                                                    lerp_clamped(2.0, 9.0, s),
+                                                                    0.0,
+                                                                ),
+                                                            ]);
+                                                        }
+
+                                                        card.child(
+                                                            div()
+                                                                .w(px(dot_sz))
+                                                                .h(px(dot_sz))
+                                                                .rounded_full()
+                                                                .border_1()
+                                                                .border_color(theme::white_alpha(
+                                                                    0x40,
+                                                                ))
+                                                                .bg(swatch_color),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(7.0))
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .text_color(label_fg)
+                                                                .child(label),
+                                                        )
+                                                    },
+                                                ),
+                                            )
+                                        },
+                                    ),
+                                )
+                            },
+                        ),
+                    )
+            })
+            .collect();
 
         div()
             .flex()
@@ -1169,36 +1746,39 @@ impl DashboardView {
                     .border_1()
                     .border_color(theme::border_main())
                     .bg(theme::bg_card())
-                    .px(px(14.0))
+                    .px(px(10.0))
                     .py(px(4.0))
-                    .child(Self::render_setting_row(
+                    .child(self.render_setting_row(
                         "sw-autostart",
                         "Run RYZ Dimmer automatically when Windows starts",
                         autostart,
                         move |next, _, _| {
                             c_auto.set_autostart(next);
                         },
+                        cx,
                     ))
-                    .child(div().h(px(1.0)).bg(theme::divider()))
-                    .child(Self::render_setting_row(
+                    .child(div().mx(px(4.0)).h(px(1.0)).bg(theme::divider()))
+                    .child(self.render_setting_row(
                         "sw-tray",
                         "Minimize to system tray when closing window",
                         cfg.minimize_to_tray,
                         move |next, _, _| {
                             c_tray.set_flag("minimize_to_tray", next, None);
                         },
+                        cx,
                     ))
-                    .child(div().h(px(1.0)).bg(theme::divider()))
-                    .child(Self::render_setting_row(
+                    .child(div().mx(px(4.0)).h(px(1.0)).bg(theme::divider()))
+                    .child(self.render_setting_row(
                         "sw-start-min",
                         "Minimize to tray on startup",
                         cfg.start_minimized,
                         move |next, _, _| {
                             c_start.set_flag("start_minimized", next, None);
                         },
+                        cx,
                     ))
-                    .child(div().h(px(1.0)).bg(theme::divider()))
-                    .child(Self::render_setting_row(
+                    .child(div().mx(px(4.0)).h(px(1.0)).bg(theme::divider()))
+                    .child(self.render_setting_row(
                         "sw-topmost",
                         "Keep the dashboard always on top",
                         cfg.always_on_top,
@@ -1206,10 +1786,12 @@ impl DashboardView {
                             let hwnd = win32_window::hwnd_from_window(window);
                             c_top.set_always_on_top(next, hwnd);
                         },
+                        cx,
                     ))
-                    .child(div().h(px(1.0)).bg(theme::divider()))
+                    .child(div().mx(px(4.0)).h(px(1.0)).bg(theme::divider()))
                     .child(
                         div()
+                            .px(px(4.0))
                             .py(px(8.0))
                             .child(
                                 div()
@@ -1246,9 +1828,10 @@ impl DashboardView {
                             )
                             .child(div().mt(px(2.0)).child(self.cap_slider.clone())),
                     )
-                    .child(div().h(px(1.0)).bg(theme::divider()))
+                    .child(div().mx(px(4.0)).h(px(1.0)).bg(theme::divider()))
                     .child(
                         div()
+                            .px(px(4.0))
                             .py(px(8.0))
                             .child(
                                 div()
@@ -1280,107 +1863,120 @@ impl DashboardView {
                                             .id("btn-reset-dims")
                                             .flex()
                                             .items_center()
-                                            .gap(px(4.0))
-                                            .px(px(6.0))
-                                            .py(px(2.0))
-                                            .rounded(px(6.0))
+                                            .justify_center()
+                                            .h(px(20.0))
                                             .cursor(CursorStyle::PointingHand)
-                                            .text_size(px(9.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme::text_muted())
-                                            .hover(|style| {
-                                                style
-                                                    .bg(theme::white_alpha(0x0D))
-                                                    .text_color(theme::neon())
-                                            })
                                             .on_hover(cx.listener(
                                                 |this, hovered: &bool, _window, cx| {
-                                                    this.set_hovered_btn("reset", *hovered, cx);
+                                                    this.set_hovered("btn-reset-dims", *hovered, cx);
                                                 },
                                             ))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _window, cx| {
+                                                    this.set_pressed("btn-reset-dims", true, cx);
+                                                }),
+                                            )
+                                            .on_mouse_up(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _window, cx| {
+                                                    this.set_pressed("btn-reset-dims", false, cx);
+                                                }),
+                                            )
+                                            .on_mouse_up_out(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _window, cx| {
+                                                    this.set_pressed("btn-reset-dims", false, cx);
+                                                }),
+                                            )
                                             .on_click(cx.listener(|this, _, window, cx| {
+                                                this.reset_spins = this.reset_spins.wrapping_add(1);
                                                 this.controller.set_all_dims(0);
                                                 this.sync_from_controller(window, cx);
                                             }))
                                             .child(
-                                                svg()
-                                                    .path("icons/rotate-ccw.svg")
-                                                    .w(px(10.0))
-                                                    .h(px(10.0))
-                                                    .text_color(
-                                                        if self.hovered_btn == Some("reset") {
-                                                            theme::neon()
+                                                div().with_spring(
+                                                    "btn-reset-hover",
+                                                    SpringAnimation::new(BUTTON_SPRING).to(
+                                                        if reset_hovered {
+                                                            1.0_f32
                                                         } else {
-                                                            theme::text_muted()
+                                                            0.0_f32
                                                         },
                                                     ),
-                                            )
-                                            .child("Reset"),
+                                                    move |hw, raw_h| {
+                                                        let h = raw_h.clamp(0.0, 1.0);
+                                                        hw.child(
+                                                            div().with_spring(
+                                                                "btn-reset-press",
+                                                                SpringAnimation::new(PRESS_SPRING)
+                                                                    .to(if reset_pressed {
+                                                                        1.0_f32
+                                                                    } else {
+                                                                        0.0_f32
+                                                                    }),
+                                                                move |btn, raw_p| {
+                                                                    let p = raw_p.clamp(0.0, 1.0);
+                                                                    let fg = lerp_rgba(
+                                                                        theme::text_muted(),
+                                                                        theme::neon(),
+                                                                        h,
+                                                                    );
+                                                                    btn.flex()
+                                                                        .items_center()
+                                                                        .gap(px(4.0))
+                                                                        .px(px(6.0))
+                                                                        .h(px(lerp_clamped(
+                                                                            20.0, 17.5, p,
+                                                                        )))
+                                                                        .rounded(px(6.0))
+                                                                        .bg(lerp_rgba(
+                                                                            theme::white_alpha(0x00),
+                                                                            theme::white_alpha(0x10),
+                                                                            h,
+                                                                        ))
+                                                                        .text_size(px(9.0))
+                                                                        .font_weight(
+                                                                            FontWeight::SEMIBOLD,
+                                                                        )
+                                                                        .text_color(fg)
+                                                                        .child(
+                                                                            div()
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .justify_center()
+                                                                                .with_spring(
+                                                                                    "btn-reset-spin",
+                                                                                    SpringAnimation::new(
+                                                                                        SPIN_SPRING,
+                                                                                    )
+                                                                                    .to(reset_angle),
+                                                                                    move |sw, angle| {
+                                                                                        sw.child(
+                                                                                            svg()
+                                                                                                .path("icons/rotate-ccw.svg")
+                                                                                                .w(px(10.0))
+                                                                                                .h(px(10.0))
+                                                                                                .text_color(fg)
+                                                                                                .with_transformation(
+                                                                                                    Transformation::rotate(
+                                                                                                        Radians(angle),
+                                                                                                    ),
+                                                                                                ),
+                                                                                        )
+                                                                                    },
+                                                                                ),
+                                                                        )
+                                                                        .child("Reset")
+                                                                },
+                                                            ),
+                                                        )
+                                                    },
+                                                ),
+                                            ),
                                     ),
                             )
-                            .child(
-                                div().mt(px(6.0)).flex().gap(px(6.0)).children(
-                                    TINTS.iter().map(|tint| {
-                                        let selected = cfg
-                                            .overlay_color
-                                            .eq_ignore_ascii_case(tint.hex);
-                                        let hex = tint.hex;
-                                        div()
-                                            .id(SharedString::from(format!("tint-{}", tint.label)))
-                                            .flex()
-                                            .flex_col()
-                                            .flex_1()
-                                            .items_center()
-                                            .justify_center()
-                                            .h(px(38.0))
-                                            .gap(px(3.0))
-                                            .rounded(px(8.0))
-                                            .border_1()
-                                            .cursor(CursorStyle::PointingHand)
-                                            .border_color(if selected {
-                                                theme::neon_alpha(0x99)
-                                            } else {
-                                                theme::white_alpha(0x14)
-                                            })
-                                            .bg(if selected {
-                                                theme::neon_alpha(0x1A)
-                                            } else {
-                                                theme::white_alpha(0x05)
-                                            })
-                                            .hover(|style| {
-                                                if selected {
-                                                    style
-                                                } else {
-                                                    style.border_color(theme::white_alpha(0x33))
-                                                }
-                                            })
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.controller.set_overlay_color(hex);
-                                                this.sync_from_controller(window, cx);
-                                            }))
-                                            .child(
-                                                div()
-                                                    .w(px(12.0))
-                                                    .h(px(12.0))
-                                                    .rounded_full()
-                                                    .border_1()
-                                                    .border_color(theme::white_alpha(0x40))
-                                                    .bg(theme::hex_rgba(tint.hex, 1.0)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(7.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(if selected {
-                                                        theme::neon()
-                                                    } else {
-                                                        theme::text_muted()
-                                                    })
-                                                    .child(tint.label),
-                                            )
-                                    }),
-                                ),
-                            ),
+                            .child(div().mt(px(6.0)).flex().gap(px(6.0)).children(tint_els)),
                     ),
             )
             .child(div().flex_1().min_h_0())
@@ -1403,24 +1999,44 @@ impl DashboardView {
                             .id("link-author")
                             .font_family("Nasalization")
                             .text_size(px(9.0))
-                            .text_color(theme::neon())
                             .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.text_color(theme::white()))
+                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                                this.set_hovered("link-author", *hovered, cx);
+                            }))
                             .on_click(|_, _, _| {
                                 win32_window::open_url("https://riyazz.dev");
                             })
+                            .with_spring(
+                                "link-author-hover",
+                                SpringAnimation::new(BUTTON_SPRING)
+                                    .to(if author_hovered { 1.0_f32 } else { 0.0_f32 }),
+                                |el, h| el.text_color(lerp_rgba(theme::neon(), theme::white(), h)),
+                            )
                             .child("R ! Y 4 Z"),
                     )
                     .child(div().text_color(theme::text_faint()).child("·"))
                     .child(
                         div()
                             .id("link-github")
-                            .text_color(theme::text_dim())
                             .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.text_color(theme::text_light()))
+                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                                this.set_hovered("link-github", *hovered, cx);
+                            }))
                             .on_click(|_, _, _| {
                                 win32_window::open_url("https://github.com/riyazalsodie/RYZ-Dimmer");
                             })
+                            .with_spring(
+                                "link-github-hover",
+                                SpringAnimation::new(BUTTON_SPRING)
+                                    .to(if github_hovered { 1.0_f32 } else { 0.0_f32 }),
+                                |el, h| {
+                                    el.text_color(lerp_rgba(
+                                        theme::text_dim(),
+                                        theme::text_light(),
+                                        h,
+                                    ))
+                                },
+                            )
                             .child("GitHub"),
                     )
                     .child(div().text_color(theme::text_faint()).child("·"))
@@ -1429,6 +2045,11 @@ impl DashboardView {
                             .text_color(theme::text_faint())
                             .child(format!("v{version}")),
                     ),
+            )
+            .with_animation(
+                view_anim_id,
+                Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t).mt(px(8.0 * (1.0 - t))),
             )
     }
 }
