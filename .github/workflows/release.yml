@@ -10,7 +10,7 @@ on:
       tag:
         description: "Existing git tag / release to build and upload assets for"
         required: true
-        default: "1.2.0"
+        default: "1.2.1"
         type: string
 
 permissions:

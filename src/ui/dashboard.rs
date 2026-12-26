@@ -277,7 +277,14 @@ impl DashboardView {
     }
 
     pub fn sync_from_controller(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prev_compact = self.snapshot.config.compact_mode;
         self.snapshot = self.controller.snapshot();
+        if self.snapshot.config.compact_mode != prev_compact {
+            if self.snapshot.config.compact_mode {
+                self.view = ViewMode::Displays;
+            }
+            self.view_gen = self.view_gen.wrapping_add(1);
+        }
         let max_limit = self.snapshot.config.max_dim_limit;
         let master = self.snapshot.config.master_dimmer.min(max_limit);
 
@@ -643,22 +650,113 @@ impl DashboardView {
                             cx,
                         ))
                     })
-                    .child(self.title_icon_button(
-                        "btn-compact",
-                        if compact_mode {
+                    .child({
+                        let hovered = self.is_hovered("btn-compact");
+                        let pressed = self.is_pressed("btn-compact");
+                        let icon_path = if compact_mode {
                             "icons/maximize.svg"
                         } else {
                             "icons/minimize.svg"
-                        },
-                        13.0,
-                        false,
-                        false,
-                        0.0,
-                        |this, window, cx| {
-                            this.toggle_compact_mode(window, cx);
-                        },
-                        cx,
-                    ))
+                        };
+                        let label = if compact_mode { "Full" } else { "Compact" };
+                        div()
+                            .id("btn-compact")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(24.0))
+                            .mx(px(2.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                                this.set_hovered("btn-compact", *hovered, cx);
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _window, cx| {
+                                    this.set_pressed("btn-compact", true, cx);
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _window, cx| {
+                                    this.set_pressed("btn-compact", false, cx);
+                                }),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _window, cx| {
+                                    this.set_pressed("btn-compact", false, cx);
+                                }),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_compact_mode(window, cx);
+                            }))
+                            .child(
+                                div().with_spring(
+                                    "btn-compact-hover",
+                                    SpringAnimation::new(BUTTON_SPRING)
+                                        .to(if hovered { 1.0_f32 } else { 0.0_f32 }),
+                                    move |hw, raw_h| {
+                                        let h = raw_h.clamp(0.0, 1.0);
+                                        hw.child(
+                                            div().with_spring(
+                                                "btn-compact-press",
+                                                SpringAnimation::new(PRESS_SPRING)
+                                                    .to(if pressed { 1.0_f32 } else { 0.0_f32 }),
+                                                move |btn, raw_p| {
+                                                    let p = raw_p.clamp(0.0, 1.0);
+                                                    let fg = lerp_rgba(
+                                                        theme::text_light(),
+                                                        theme::neon(),
+                                                        h,
+                                                    );
+                                                    let bg = lerp_rgba(
+                                                        theme::white_alpha(0x0A),
+                                                        theme::neon_alpha(0x1F),
+                                                        h,
+                                                    );
+                                                    let border = lerp_rgba(
+                                                        theme::border_subtle(),
+                                                        theme::neon_alpha(0x80),
+                                                        h,
+                                                    );
+                                                    let mut btn = btn
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .gap(px(4.0))
+                                                        .h(px(lerp_clamped(22.0, 20.0, p)))
+                                                        .px(px(lerp_clamped(7.0, 6.0, p)))
+                                                        .rounded(px(6.0))
+                                                        .border_1()
+                                                        .border_color(border)
+                                                        .bg(bg)
+                                                        .text_size(px(9.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(fg);
+                                                    if h > 0.05 {
+                                                        btn = btn.shadow(vec![motion::neon_glow(
+                                                            0.20 * h,
+                                                            lerp_clamped(2.0, 9.0, h),
+                                                            0.0,
+                                                        )]);
+                                                    }
+                                                    btn.child(
+                                                        svg()
+                                                            .path(icon_path)
+                                                            .w(px(11.0))
+                                                            .h(px(11.0))
+                                                            .flex_shrink_0()
+                                                            .text_color(fg),
+                                                    )
+                                                    .child(label)
+                                                },
+                                            ),
+                                        )
+                                    },
+                                ),
+                            )
+                    })
                     .child(self.title_icon_button(
                         "btn-minimize",
                         "icons/minus.svg",
@@ -1546,7 +1644,7 @@ impl DashboardView {
                         .justify_between()
                         .gap(px(12.0))
                         .px(px(4.0))
-                        .py(px(8.0))
+                        .py(px(5.5))
                         .bg(lerp_rgba(
                             theme::white_alpha(0x00),
                             theme::white_alpha(0x06),
@@ -1575,6 +1673,7 @@ impl DashboardView {
         let c_tray = Arc::clone(&self.controller);
         let c_start = Arc::clone(&self.controller);
         let c_top = Arc::clone(&self.controller);
+        let c_compact = Arc::clone(&self.controller);
 
         let reset_hovered = self.is_hovered("btn-reset-dims");
         let reset_pressed = self.is_pressed("btn-reset-dims");
@@ -1756,8 +1855,8 @@ impl DashboardView {
             .flex_1()
             .min_h_0()
             .px(px(16.0))
-            .pt(px(14.0))
-            .pb(px(6.0))
+            .pt(px(10.0))
+            .pb(px(4.0))
             .child(
                 div()
                     .flex_shrink_0()
@@ -1777,7 +1876,7 @@ impl DashboardView {
             )
             .child(
                 div()
-                    .mt(px(10.0))
+                    .mt(px(8.0))
                     .flex_shrink_0()
                     .rounded(px(18.0))
                     .border_1()
@@ -1826,10 +1925,20 @@ impl DashboardView {
                         cx,
                     ))
                     .child(div().mx(px(4.0)).h(px(1.0)).bg(theme::divider()))
+                    .child(self.render_setting_row(
+                        "sw-compact",
+                        "Use compact mode (slim slider card)",
+                        cfg.compact_mode,
+                        move |next, _, _| {
+                            c_compact.set_flag("compact_mode", next, None);
+                        },
+                        cx,
+                    ))
+                    .child(div().mx(px(4.0)).h(px(1.0)).bg(theme::divider()))
                     .child(
                         div()
                             .px(px(4.0))
-                            .py(px(8.0))
+                            .py(px(6.0))
                             .child(
                                 div()
                                     .flex()
@@ -1869,7 +1978,7 @@ impl DashboardView {
                     .child(
                         div()
                             .px(px(4.0))
-                            .py(px(8.0))
+                            .py(px(6.0))
                             .child(
                                 div()
                                     .flex()

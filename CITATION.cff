@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use RYZ Dimmer in your work or project, please cite it as below."
 type: software
 title: "RYZ Dimmer: Cross-Platform Multi-Monitor Screen Dimmer"
-version: "1.2.0"
+version: "1.2.1"
 date-released: "2026-12-26"
 license: MIT
 authors:

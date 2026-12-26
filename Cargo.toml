@@ -1,6 +1,6 @@
 [package]
 name = "ryz-dimmer"
-version = "1.2.0"
+version = "1.2.1"
 description = "Cross-platform multi-monitor screen dimmer for Windows, macOS, and Linux. Click-through OLED overlays, Compact Mode, and spring animations built with Rust + GPUI."
 authors = ["R ! Y 4 Z"]
 license = "MIT"

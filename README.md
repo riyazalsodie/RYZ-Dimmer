@@ -7,6 +7,8 @@
 [![Built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-00ff66?style=flat-square&labelColor=0a0d12)](https://gpui.rs)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1e2530?style=flat-square&labelColor=0a0d12)](LICENSE)
 
+![RYZ Dimmer — Full Mode Dashboard and Compact Mode](assets/social-preview.png)
+
 A lightweight **cross-platform multi-monitor screen dimmer** for **Windows,
 macOS, and Linux** that lets you dim monitors **below minimum hardware
 brightness** using frameless, click-through, always-on-top OLED pitch-black
@@ -24,10 +26,10 @@ Grab the latest build from the
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| Windows 10/11 x64 | [`RYZ_Dimmer_1.2.0_x64-setup.exe`](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest/download/RYZ_Dimmer_1.2.0_x64-setup.exe) | Recommended per-user NSIS installer (no admin rights needed) |
+| Windows 10/11 x64 | [`RYZ_Dimmer_1.2.1_x64-setup.exe`](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest/download/RYZ_Dimmer_1.2.1_x64-setup.exe) | Recommended per-user NSIS installer (no admin rights needed) |
 | Windows 10/11 x64 | [`ryz-dimmer.exe`](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest/download/ryz-dimmer.exe) | Portable standalone executable |
-| macOS (Apple Silicon) | [`RYZ_Dimmer_1.2.0_macos-arm64.dmg`](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest/download/RYZ_Dimmer_1.2.0_macos-arm64.dmg) | Ad-hoc signed (not notarized); see macOS notes below |
-| Linux x86_64 | [`RYZ_Dimmer_1.2.0_linux-x86_64.tar.gz`](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest/download/RYZ_Dimmer_1.2.0_linux-x86_64.tar.gz) | X11 and Wayland (`zwlr_layer_shell_v1` — wlroots/Sway/Hyprland/KDE) |
+| macOS (Apple Silicon) | [`RYZ_Dimmer_1.2.1_macos-arm64.dmg`](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest/download/RYZ_Dimmer_1.2.1_macos-arm64.dmg) | Ad-hoc signed (not notarized); see macOS notes below |
+| Linux x86_64 | [`RYZ_Dimmer_1.2.1_linux-x86_64.tar.gz`](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest/download/RYZ_Dimmer_1.2.1_linux-x86_64.tar.gz) | X11 and Wayland (`zwlr_layer_shell_v1` — wlroots/Sway/Hyprland/KDE) |
 | Checksums | [`SHA256SUMS.txt`](https://github.com/riyazalsodie/RYZ-Dimmer/releases/latest/download/SHA256SUMS.txt) | SHA-256 verification for all release assets |
 
 ### Platform Notes
@@ -61,10 +63,11 @@ Grab the latest build from the
 
 ## Features
 
-- **Compact Mode** — toggle from the title bar to shrink into a compact
-  340 px floating card (`Display N`, percentage readout, sun icon + animated
-  slider, `All Displays` footer, and connected monitor count). Live preview
-  captures pause automatically while compact.
+- **Compact Mode** — switch from the labeled **Compact** / **Full** pill in
+  the title bar, the **Settings** toggle, or the **system tray menu** to shrink
+  into a compact 340 px floating card (`Display N`, percentage readout, sun icon
+  + animated slider, `All Displays` footer, and connected monitor count). Live
+  preview captures pause automatically while compact.
 - **Smooth spring animations** — GPU-animated toggle switches, sliders, hover
   states, and tray controls via GPUI springs.
 - **Multi-monitor discovery** — EDID model names on Windows (`MSI MP223`),
@@ -147,7 +150,7 @@ makensis installer/ryz-dimmer.nsi
 Outputs:
 
 - `target/x86_64-pc-windows-msvc/release/ryz-dimmer.exe`
-- `target/x86_64-pc-windows-msvc/release/bundle/nsis/RYZ Dimmer_1.2.0_x64-setup.exe`
+- `target/x86_64-pc-windows-msvc/release/bundle/nsis/RYZ Dimmer_1.2.1_x64-setup.exe`
 
 ## Measuring Live Windows Resource Usage
 

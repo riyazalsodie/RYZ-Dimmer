@@ -7,7 +7,7 @@ pub const MIN_WINDOW_WIDTH: f32 = 542.0;
 pub const MAX_WINDOW_WIDTH: f32 = 1100.0;
 
 pub const TRAY_MENU_WIDTH: f32 = 260.0;
-pub const TRAY_MENU_HEIGHT: f32 = 230.0;
+pub const TRAY_MENU_HEIGHT: f32 = 262.0;
 
 pub fn bg_black() -> Rgba {
     rgb(0x000000)

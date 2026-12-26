@@ -245,6 +245,7 @@ impl TrayMenuView {
 impl Render for TrayMenuView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let always_on_top = self.snapshot.config.always_on_top;
+        let compact_mode = self.snapshot.config.compact_mode;
         let master = self
             .snapshot
             .config
@@ -304,6 +305,23 @@ impl Render for TrayMenuView {
                 false,
                 |this, window, cx| {
                     (this.on_hide_dashboard)(cx);
+                    this.close_self(window, cx);
+                },
+                cx,
+            ))
+            .child(self.menu_item(
+                "tray-compact",
+                if compact_mode {
+                    "icons/maximize.svg"
+                } else {
+                    "icons/minimize.svg"
+                },
+                "Compact Mode",
+                compact_mode,
+                |this, window, cx| {
+                    let next = !this.controller.config().compact_mode;
+                    this.controller.set_flag("compact_mode", next, None);
+                    (this.on_open_dashboard)(cx);
                     this.close_self(window, cx);
                 },
                 cx,
