@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use RYZ Dimmer in your work or project, please cite it as below."
+type: software
+title: "RYZ Dimmer: Multi-Monitor Screen Dimmer for Windows"
+version: "1.1.0"
+date-released: "2026-12-26"
+license: MIT
+authors:
+  - name: "RYZ"
+    website: "https://riyazz.dev"
+repository-code: "https://github.com/riyazalsodie/RYZ-Dimmer"
+url: "https://github.com/riyazalsodie/RYZ-Dimmer"
+abstract: >-
+  RYZ Dimmer is a lightweight multi-monitor desktop screen dimmer for Windows
+  built in pure Rust with GPUI and native click-through Win32 OLED overlays.
+keywords:
+  - rust
+  - gpui
+  - windows
+  - screen-dimmer
+  - multi-monitor
+  - oled
+  - open-source

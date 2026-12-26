@@ -137,3 +137,11 @@ positions carry over unchanged.
 
 - Windows-only (Direct3D 11, Win32 overlays, and registry integration).
 - All captures and settings stay on the local machine.
+
+## Community & License
+
+- [MIT License](LICENSE)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
+- [Cite this repository](CITATION.cff)
