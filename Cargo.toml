@@ -1,0 +1,43 @@
+[package]
+name = "ryz-dimmer"
+version = "1.1.0"
+description = "Multi-monitor desktop screen dimmer for Windows. Frameless, click-through, self-healing OLED overlays built with GPUI."
+authors = ["R ! Y 4 Z"]
+license = "MIT"
+repository = "https://github.com/riyazalsodie/RYZ-Dimmer"
+homepage = "https://riyazz.dev"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2.5"
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "9b5c8f975d1888f4d4c343af726f7a463d027bba", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "9b5c8f975d1888f4d4c343af726f7a463d027bba", default-features = false }
+png = "0.18"
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tray-icon = "0.27"
+winreg = "0.56"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-resource = "3.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

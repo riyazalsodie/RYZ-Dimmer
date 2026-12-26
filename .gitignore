@@ -1,9 +1,5 @@
-# Dependencies / build output
-node_modules/
-dist/
-src-tauri/target/
-src-tauri/gen/
-tsconfig.tsbuildinfo
+# Build output
+/target/
 
 # Local configuration / logs
 config.json
